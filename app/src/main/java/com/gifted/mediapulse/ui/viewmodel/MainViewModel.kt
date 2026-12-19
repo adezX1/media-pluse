@@ -15,6 +15,7 @@ import com.gifted.mediapulse.data.local.AppSettings
 import com.gifted.mediapulse.data.local.AppThemeMode
 import com.gifted.mediapulse.data.local.VideoProgressEntity
 import com.gifted.mediapulse.data.model.ActiveDownloadState
+import com.gifted.mediapulse.data.model.DownloadMediaType
 import com.gifted.mediapulse.data.model.AudioTrack
 import com.gifted.mediapulse.data.model.DeviceFolder
 import com.gifted.mediapulse.data.model.FolderEntry
@@ -25,6 +26,7 @@ import com.gifted.mediapulse.data.model.TrackOrigin
 import com.gifted.mediapulse.data.model.VideoItem
 import com.gifted.mediapulse.data.network.AppUpdateChecker
 import com.gifted.mediapulse.data.network.AppUpdateInfo
+import com.gifted.mediapulse.data.network.AutoUpdatePolicy
 import com.gifted.mediapulse.data.network.McowAudioApiClient
 import com.gifted.mediapulse.data.network.NetworkErrorSanitizer
 import com.gifted.mediapulse.data.network.NetworkMonitor
@@ -126,6 +128,11 @@ class MainViewModel(
     val downloadedTracks: StateFlow<List<AudioTrack>> = audioRepository.downloadedTracks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    /** Track ids with the VIDEO downloaded (separate from audio). */
+    val downloadedVideoTrackIds: StateFlow<Set<String>> =
+        audioRepository.downloadedVideoTrackIds
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
     val deviceTracks: StateFlow<List<AudioTrack>> = audioRepository.deviceTracks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -167,9 +174,23 @@ class MainViewModel(
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 12)
     val events: SharedFlow<String> = _events.asSharedFlow()
 
+    // Silent auto update-check bookkeeping (this app session only;
+    // a fresh app open creates a new ViewModel and checks again).
+    private var lastAutoUpdateCheckAtMillis: Long? = null
+    private var updateCheckInFlight = false
+    private var manualUpdateCheckRequested = false
+
     init {
         refreshDeviceAudio()
-        checkForUpdates(manual = false)
+        // Silent check on app open, only when internet is available.
+        maybeAutoCheckForUpdates()
+        viewModelScope.launch {
+            // If the app opened offline, check silently once
+            // connectivity returns (throttled by AutoUpdatePolicy).
+            networkMonitor.isOnline.collect { online ->
+                if (online) maybeAutoCheckForUpdates()
+            }
+        }
         viewModelScope.launch {
             tikTokMediaDownloader.events.collect { msg ->
                 _events.emit(msg)
@@ -1016,9 +1037,22 @@ class MainViewModel(
         }
     }
 
-    fun cancelDownload(trackId: String) = downloadManager.cancelDownload(trackId)
+    /** Cancel one download by key (audio: track id, video: "video_<id>"). */
+    fun cancelDownload(downloadKey: String) = downloadManager.cancelDownload(downloadKey)
 
-    fun dismissFailedDownload(trackId: String) = downloadManager.dismissFailedDownload(trackId)
+    fun dismissFailedDownload(downloadKey: String) =
+        downloadManager.dismissFailedDownload(downloadKey)
+
+    /** Retry a failed download as the same media type it failed as. */
+    fun retryDownload(state: ActiveDownloadState) {
+        when (state.mediaType) {
+            DownloadMediaType.AUDIO -> downloadTrack(state.track)
+            DownloadMediaType.VIDEO -> downloadVideo(
+                state.track,
+                state.quality ?: YtGiftedApiClient.DEFAULT_QUALITY,
+            )
+        }
+    }
 
     fun deleteDownload(track: AudioTrack) {
         deleteLibrarySelection(audioTracks = listOf(track), videos = emptyList())
@@ -1045,69 +1079,121 @@ class MainViewModel(
         }
     }
 
-    fun checkForUpdates(manual: Boolean = true) {
-        if (_updateState.value.isChecking) return
-        _updateState.update {
-            it.copy(
-                isChecking = true,
-                statusMessage = if (manual) "Checking GitHub Releases…" else it.statusMessage,
+    /**
+     * Called when the app returns to the foreground. Silently
+     * re-checks for updates if online and the throttle interval has
+     * passed; otherwise does nothing (no UI, no toast).
+     */
+    fun onAppForegrounded() {
+        maybeAutoCheckForUpdates()
+    }
+
+    private fun maybeAutoCheckForUpdates() {
+        val now = System.currentTimeMillis()
+        if (!AutoUpdatePolicy.shouldAutoCheck(
+                nowMillis = now,
+                lastAutoCheckAtMillis = lastAutoUpdateCheckAtMillis,
+                isOnline = networkMonitor.isCurrentlyOnline(),
+                isCheckInFlight = updateCheckInFlight,
             )
+        ) {
+            return
+        }
+        lastAutoUpdateCheckAtMillis = now
+        checkForUpdates(manual = false)
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        if (updateCheckInFlight) {
+            // A silent check is already running; a manual tap just
+            // makes its result visible instead of starting a second.
+            if (manual) {
+                manualUpdateCheckRequested = true
+                _updateState.update {
+                    it.copy(isChecking = true, statusMessage = "Checking for updates…")
+                }
+            }
+            return
+        }
+        updateCheckInFlight = true
+        if (manual) {
+            // Manual checks are visible; auto checks change no UI
+            // unless an update is actually found.
+            _updateState.update {
+                it.copy(isChecking = true, statusMessage = "Checking for updates…")
+            }
         }
 
         viewModelScope.launch {
-            val result = appUpdateChecker.checkForUpdates(
-                currentVersionCode = BuildConfig.VERSION_CODE,
-                currentVersionName = BuildConfig.VERSION_NAME,
-            )
-            when (result) {
-                is UpdateCheckResult.UpdateAvailable -> {
-                    val dismissedKey = audioRepository.getDismissedUpdateVersion()
-                    val shouldAutoShow = manual ||
-                        result.update.isMandatory ||
-                        dismissedKey != result.update.versionKey
-                    _updateState.update {
-                        it.copy(
-                            isChecking = false,
-                            availableUpdate = result.update,
-                            showDialog = shouldAutoShow,
-                            statusMessage = "Update available: ${result.update.tagName}",
+            try {
+                val result = appUpdateChecker.checkForUpdates(
+                    currentVersionCode = BuildConfig.VERSION_CODE,
+                    currentVersionName = BuildConfig.VERSION_NAME,
+                )
+                val effectiveManual = manual || manualUpdateCheckRequested
+                when (result) {
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        val dismissedKey = audioRepository.getDismissedUpdateVersion()
+                        val shouldShowPrompt = AutoUpdatePolicy.shouldShowUpdatePrompt(
+                            manual = effectiveManual,
+                            isMandatory = result.update.isMandatory,
+                            dismissedVersionKey = dismissedKey,
+                            updateVersionKey = result.update.versionKey,
                         )
+                        _updateState.update {
+                            it.copy(
+                                isChecking = false,
+                                availableUpdate = result.update,
+                                showDialog = shouldShowPrompt,
+                                statusMessage = "Update available: ${result.update.tagName}",
+                            )
+                        }
+                        // If dismissed for this version: no dialog, but
+                        // availableUpdate stays set so the Settings tab
+                        // badge and Settings update section show it.
                     }
-                    if (!manual && !shouldAutoShow) {
-                        // Silently recorded update available without nagging
-                    }
-                }
 
-                is UpdateCheckResult.UpToDate -> {
-                    _updateState.update {
-                        it.copy(
-                            isChecking = false,
-                            availableUpdate = null,
-                            showDialog = false,
-                            statusMessage = "Up to date (v${result.currentVersionName})",
-                        )
+                    is UpdateCheckResult.UpToDate -> {
+                        _updateState.update {
+                            it.copy(
+                                isChecking = false,
+                                availableUpdate = null,
+                                showDialog = false,
+                                statusMessage = if (effectiveManual) {
+                                    "Up to date (v${result.currentVersionName})"
+                                } else {
+                                    null
+                                },
+                            )
+                        }
+                        if (effectiveManual) {
+                            _events.tryEmit(
+                                "MediaPulse v${result.currentVersionName} is up to date",
+                            )
+                        }
                     }
-                    if (manual) {
-                        _events.tryEmit("MediaPulse v${result.currentVersionName} is up to date")
-                    }
-                }
 
-                is UpdateCheckResult.Error -> {
-                    val friendly = NetworkErrorSanitizer.sanitizeRawMessage(
-                        raw = result.message,
-                        fallback = "Could not check for updates right now.",
-                        isOffline = !networkMonitor.isCurrentlyOnline(),
-                    )
-                    _updateState.update {
-                        it.copy(
-                            isChecking = false,
-                            statusMessage = if (manual) friendly else null,
-                        )
-                    }
-                    if (manual) {
-                        _events.tryEmit(friendly)
+                    is UpdateCheckResult.Error -> {
+                        if (effectiveManual) {
+                            val friendly = NetworkErrorSanitizer.sanitizeRawMessage(
+                                raw = result.message,
+                                fallback = "Could not check for updates right now.",
+                                isOffline = !networkMonitor.isCurrentlyOnline(),
+                            )
+                            _updateState.update {
+                                it.copy(isChecking = false, statusMessage = friendly)
+                            }
+                            _events.tryEmit(friendly)
+                        } else {
+                            // Silent: offline/failure shows nothing and
+                            // keeps any previously found update visible.
+                            _updateState.update { it.copy(isChecking = false) }
+                        }
                     }
                 }
+            } finally {
+                updateCheckInFlight = false
+                manualUpdateCheckRequested = false
             }
         }
     }

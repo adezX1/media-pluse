@@ -72,6 +72,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.gifted.mediapulse.R
 import com.gifted.mediapulse.data.model.ActiveDownloadState
+import com.gifted.mediapulse.data.model.DownloadMediaType
+import com.gifted.mediapulse.data.model.downloadKeyFor
 import com.gifted.mediapulse.data.model.AudioTrack
 import com.gifted.mediapulse.data.network.McowAudioApiClient
 import com.gifted.mediapulse.playback.PlaybackUiState
@@ -92,6 +94,7 @@ fun DiscoverScreen(
     discoverState: DiscoverUiState,
     searchHistory: List<String>,
     downloadedTrackIds: Set<String>,
+    downloadedVideoTrackIds: Set<String> = emptySet(),
     activeDownloads: Map<String, ActiveDownloadState>,
     playbackState: PlaybackUiState,
     bottomInsetPadding: Int,
@@ -598,8 +601,12 @@ fun DiscoverScreen(
                             track = track,
                             isCurrentTrack = isCurrent,
                             isPlaying = isCurrent && playbackState.isPlaying,
-                            isDownloaded = downloadedTrackIds.contains(track.id),
-                            downloadState = activeDownloads[track.id],
+                            isAudioDownloaded = downloadedTrackIds.contains(track.id),
+                            isVideoDownloaded = downloadedVideoTrackIds.contains(track.id),
+                            downloadStates = listOfNotNull(
+                                activeDownloads[downloadKeyFor(track.id, DownloadMediaType.AUDIO)],
+                                activeDownloads[downloadKeyFor(track.id, DownloadMediaType.VIDEO)],
+                            ),
                             onPlayClick = {
                                 if (McowAudioApiClient.isYouTubeUrl(track.sourceUrl)) {
                                     streamChoiceTrack = track
@@ -614,7 +621,15 @@ fun DiscoverScreen(
                                     onDownloadTrack(track)
                                 }
                             },
-                            onCancelDownloadClick = { onCancelDownload(track.id) },
+                            onActiveDownloadClick = {
+                                if (McowAudioApiClient.isYouTubeUrl(track.sourceUrl)) {
+                                    // Chooser: start the other type or
+                                    // cancel this one, per media type.
+                                    downloadChoiceTrack = track
+                                } else {
+                                    onCancelDownload(track.id)
+                                }
+                            },
                             onPlayNextClick = { onPlayNext(track) },
                             onAddToQueueClick = { onAddToQueue(track) },
                             onExportMusicClick = { onExportMusic(track) },
@@ -677,6 +692,18 @@ fun DiscoverScreen(
         downloadChoiceTrack?.let { track ->
             DownloadChoiceDialog(
                 track = track,
+                isAudioDownloaded = downloadedTrackIds.contains(track.id),
+                isVideoDownloaded = downloadedVideoTrackIds.contains(track.id),
+                audioDownloadState = activeDownloads[
+                    downloadKeyFor(track.id, DownloadMediaType.AUDIO)
+                ],
+                videoDownloadState = activeDownloads[
+                    downloadKeyFor(track.id, DownloadMediaType.VIDEO)
+                ],
+                onCancelDownload = { key ->
+                    downloadChoiceTrack = null
+                    onCancelDownload(key)
+                },
                 onDownloadAudio = {
                     downloadChoiceTrack = null
                     onDownloadTrack(track)

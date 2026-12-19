@@ -66,11 +66,15 @@ import com.gifted.mediapulse.data.local.VideoProgressEntity
 import com.gifted.mediapulse.data.model.ActiveDownloadState
 import com.gifted.mediapulse.data.model.AudioTrack
 import com.gifted.mediapulse.data.model.DeviceFolder
+import com.gifted.mediapulse.data.model.DownloadMediaType
 import com.gifted.mediapulse.data.model.DownloadStatus
+import com.gifted.mediapulse.data.model.downloadKeyFor
+import com.gifted.mediapulse.data.network.McowAudioApiClient
 import com.gifted.mediapulse.data.model.FolderEntry
 import com.gifted.mediapulse.data.model.TrackOrigin
 import com.gifted.mediapulse.data.model.VideoItem
 import com.gifted.mediapulse.playback.PlaybackUiState
+import com.gifted.mediapulse.ui.components.DownloadChoiceDialog
 import com.gifted.mediapulse.ui.components.TrackListItem
 import com.gifted.mediapulse.ui.components.formatBytes
 import com.gifted.mediapulse.ui.viewmodel.FolderBrowserState
@@ -145,6 +149,7 @@ fun LibraryScreen(
     hasDevicePermission: Boolean,
     hasVideoPermission: Boolean,
     activeDownloads: Map<String, ActiveDownloadState>,
+    downloadedVideoTrackIds: Set<String> = emptySet(),
     playbackState: PlaybackUiState,
     bottomInsetPadding: Int,
     onPlayTrack: (AudioTrack, List<AudioTrack>) -> Unit,
@@ -163,7 +168,10 @@ fun LibraryScreen(
     onOpenSubFolder: (FolderEntry.SubFolder) -> Unit,
     onNavigateFolderUp: () -> Unit,
     onCloseFolderBrowser: () -> Unit,
-    onRetryDownload: (AudioTrack) -> Unit,
+    onRetryDownload: (ActiveDownloadState) -> Unit,
+    onDownloadTrack: (AudioTrack) -> Unit = {},
+    onDownloadVideo: (AudioTrack, String) -> Unit = { _, _ -> },
+    onFetchAvailableQualities: suspend (AudioTrack) -> List<String> = { emptyList() },
     onCancelDownload: (String) -> Unit,
     onDismissFailedDownload: (String) -> Unit,
     onDeleteDownload: (AudioTrack) -> Unit,
@@ -181,6 +189,7 @@ fun LibraryScreen(
     var selectedTab by remember { mutableStateOf(LibraryFilterTab.ALL) }
     var filterQuery by remember { mutableStateOf("") }
     var pendingDelete by remember { mutableStateOf<PendingLibraryDelete?>(null) }
+    var downloadChoiceTrack by remember { mutableStateOf<AudioTrack?>(null) }
     var selectedAudioFolderGroup by remember { mutableStateOf<String?>(null) }
     var selectedVideoFolderGroup by remember { mutableStateOf<String?>(null) }
 
@@ -612,6 +621,9 @@ fun LibraryScreen(
                             selectedAudioKeys = selectedAudio.keys,
                             onToggleSelectTrack = { toggleSelectTrack(it) },
                             onLongPressTrack = { startSelectionWithTrack(it) },
+                            downloadedVideoTrackIds = downloadedVideoTrackIds,
+                            activeDownloads = activeDownloads,
+                            onDownloadClick = { downloadChoiceTrack = it },
                         )
                     }
                 } else {
@@ -813,7 +825,7 @@ fun LibraryScreen(
                         color = MaterialTheme.colorScheme.secondary,
                     )
                 }
-                items(activeDownloads.values.toList(), key = { "dl_${it.track.id}" }) { state ->
+                items(activeDownloads.values.toList(), key = { "dl_${it.downloadKey}" }) { state ->
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
@@ -837,7 +849,13 @@ fun LibraryScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = state.track.title,
+                                        text = state.track.title + if (
+                                            state.mediaType == DownloadMediaType.VIDEO
+                                        ) {
+                                            " (Video)"
+                                        } else {
+                                            " (Audio)"
+                                        },
                                         style = MaterialTheme.typography.titleSmall,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -848,7 +866,7 @@ fun LibraryScreen(
                                         ""
                                     }
                                     val statusText = when (state.status) {
-                                        DownloadStatus.QUEUED -> "Queued for stream buffer…$attemptSuffix"
+                                        DownloadStatus.QUEUED -> "Queued — starts automatically when a slot frees$attemptSuffix"
                                         DownloadStatus.DOWNLOADING -> {
                                             val loaded = formatBytes(state.bytesDownloaded)
                                             if (state.totalBytes > 0L) {
@@ -872,21 +890,21 @@ fun LibraryScreen(
                                 }
 
                                 if (state.status == DownloadStatus.FAILED) {
-                                    IconButton(onClick = { onRetryDownload(state.track) }) {
+                                    IconButton(onClick = { onRetryDownload(state) }) {
                                         Icon(
                                             imageVector = Icons.Rounded.Refresh,
                                             contentDescription = "Retry download",
                                             tint = MaterialTheme.colorScheme.primary,
                                         )
                                     }
-                                    IconButton(onClick = { onDismissFailedDownload(state.track.id) }) {
+                                    IconButton(onClick = { onDismissFailedDownload(state.downloadKey) }) {
                                         Icon(
                                             imageVector = Icons.Rounded.Close,
                                             contentDescription = "Dismiss failed download",
                                         )
                                     }
                                 } else {
-                                    IconButton(onClick = { onCancelDownload(state.track.id) }) {
+                                    IconButton(onClick = { onCancelDownload(state.downloadKey) }) {
                                         Icon(
                                             imageVector = Icons.Rounded.Close,
                                             contentDescription = stringResource(R.string.cancel_download),
@@ -965,12 +983,43 @@ fun LibraryScreen(
                     selectedAudioKeys = selectedAudio.keys,
                     onToggleSelectTrack = { toggleSelectTrack(it) },
                     onLongPressTrack = { startSelectionWithTrack(it) },
+                    downloadedVideoTrackIds = downloadedVideoTrackIds,
+                    activeDownloads = activeDownloads,
+                    onDownloadClick = { downloadChoiceTrack = it },
                 )
             }
             }
         }
     }
 
+
+    downloadChoiceTrack?.let { track ->
+        DownloadChoiceDialog(
+            track = track,
+            isAudioDownloaded = track.origin == TrackOrigin.DOWNLOADED,
+            isVideoDownloaded = downloadedVideoTrackIds.contains(track.id),
+            audioDownloadState = activeDownloads[
+                downloadKeyFor(track.id, DownloadMediaType.AUDIO)
+            ],
+            videoDownloadState = activeDownloads[
+                downloadKeyFor(track.id, DownloadMediaType.VIDEO)
+            ],
+            onCancelDownload = { key ->
+                downloadChoiceTrack = null
+                onCancelDownload(key)
+            },
+            onDownloadAudio = {
+                downloadChoiceTrack = null
+                onDownloadTrack(track)
+            },
+            onDownloadVideo = { quality ->
+                downloadChoiceTrack = null
+                onDownloadVideo(track, quality)
+            },
+            onDismiss = { downloadChoiceTrack = null },
+            onFetchAvailableQualities = onFetchAvailableQualities,
+        )
+    }
 
     if (selectionMode) {
         BackHandler { clearSelection() }
@@ -1304,19 +1353,31 @@ private fun LazyListScope.audioLibraryTrackItems(
     selectedAudioKeys: Set<String> = emptySet(),
     onToggleSelectTrack: (AudioTrack) -> Unit = {},
     onLongPressTrack: (AudioTrack) -> Unit = {},
+    downloadedVideoTrackIds: Set<String> = emptySet(),
+    activeDownloads: Map<String, ActiveDownloadState> = emptyMap(),
+    onDownloadClick: (AudioTrack) -> Unit = {},
 ) {
     items(tracks, key = { "${it.origin}_${it.id}" }) { track ->
         val isCurrent = playbackState.currentTrack?.id == track.id
         val isDownloaded = track.origin == TrackOrigin.DOWNLOADED
+        // Downloaded audio of a YouTube item can still fetch its
+        // video (and re-download audio) via the chooser.
+        val canDownload = isDownloaded &&
+            McowAudioApiClient.isYouTubeUrl(track.sourceUrl)
         TrackListItem(
             track = track,
             isCurrentTrack = isCurrent,
             isPlaying = isCurrent && playbackState.isPlaying,
-            isDownloaded = isDownloaded,
-            downloadState = null,
+            isAudioDownloaded = isDownloaded,
+            isVideoDownloaded = downloadedVideoTrackIds.contains(track.id),
+            downloadStates = listOfNotNull(
+                activeDownloads[downloadKeyFor(track.id, DownloadMediaType.AUDIO)],
+                activeDownloads[downloadKeyFor(track.id, DownloadMediaType.VIDEO)],
+            ),
+            canDownload = canDownload,
             onPlayClick = { onPlayTrack(track, tracks) },
-            onDownloadClick = {},
-            onCancelDownloadClick = {},
+            onDownloadClick = { if (canDownload) onDownloadClick(track) },
+            onActiveDownloadClick = { if (canDownload) onDownloadClick(track) },
             onPlayNextClick = { onPlayNext(track) },
             onAddToQueueClick = { onAddToQueue(track) },
             onDeleteDownloadClick = if (isDownloaded) {

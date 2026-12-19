@@ -85,7 +85,11 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.gifted.mediapulse.data.local.AppThemeMode
 import com.gifted.mediapulse.data.model.AudioTrack
+import com.gifted.mediapulse.data.model.DownloadMediaType
+import com.gifted.mediapulse.data.model.downloadKeyFor
+import com.gifted.mediapulse.data.network.McowAudioApiClient
 import com.gifted.mediapulse.ui.components.ACTION_PIP_TOGGLE_PLAY_PAUSE
+import com.gifted.mediapulse.ui.components.DownloadChoiceDialog
 import com.gifted.mediapulse.ui.components.MiniPlayerBar
 import com.gifted.mediapulse.ui.components.NowPlayingSheet
 import com.gifted.mediapulse.ui.components.OrionAlertBanner
@@ -278,6 +282,8 @@ private fun MediaPulseRoot(
     val tikTokState by viewModel.tikTokState.collectAsStateWithLifecycle()
     val tikTokSaveProgress by viewModel.tikTokSaveProgress.collectAsStateWithLifecycle()
     val downloadedTracks by viewModel.downloadedTracks.collectAsStateWithLifecycle()
+    val downloadedVideoTrackIds by viewModel.downloadedVideoTrackIds
+        .collectAsStateWithLifecycle()
     val deviceTracks by viewModel.deviceTracks.collectAsStateWithLifecycle()
     val deviceVideos by viewModel.deviceVideos.collectAsStateWithLifecycle()
     val deviceFolders by viewModel.deviceFolders.collectAsStateWithLifecycle()
@@ -295,6 +301,7 @@ private fun MediaPulseRoot(
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     var showFullPlayer by rememberSaveable { mutableStateOf(false) }
+    var nowPlayingDownloadChoiceTrack by remember { mutableStateOf<AudioTrack?>(null) }
     var hasRequestedNotifPermission by rememberSaveable { mutableStateOf(false) }
     var videoAspectRatio by remember { mutableStateOf(16f / 9f) }
     var isVideoPlayingForPip by remember { mutableStateOf(true) }
@@ -331,6 +338,8 @@ private fun MediaPulseRoot(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshDeviceAudio()
+                // Silent, throttled update check on foreground visits.
+                viewModel.onAppForegrounded()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -558,7 +567,24 @@ private fun MediaPulseRoot(
                                 },
                                 modifier = Modifier.testTag("nav_${destination.route}"),
                                 icon = {
-                                    if (destination.route == ROUTE_LIBRARY && activeDownloads.isNotEmpty()) {
+                                    if (destination.route == ROUTE_SETTINGS &&
+                                        updateState.availableUpdate != null
+                                    ) {
+                                        BadgedBox(badge = { Badge() }) {
+                                            Icon(
+                                                imageVector = if (selected) {
+                                                    destination.selectedIcon
+                                                } else {
+                                                    destination.unselectedIcon
+                                                },
+                                                contentDescription = stringResource(
+                                                    destination.labelRes,
+                                                ) + " (update available)",
+                                            )
+                                        }
+                                    } else if (destination.route == ROUTE_LIBRARY &&
+                                        activeDownloads.isNotEmpty()
+                                    ) {
                                         BadgedBox(
                                             badge = {
                                                 Badge { Text(activeDownloads.size.toString()) }
@@ -603,6 +629,7 @@ private fun MediaPulseRoot(
                         tikTokSaveProgress = tikTokSaveProgress,
                         searchHistory = searchHistory,
                         downloadedTrackIds = downloadedIds,
+                        downloadedVideoTrackIds = downloadedVideoTrackIds,
                         activeDownloads = activeDownloads,
                         playbackState = playbackState,
                         bottomInsetPadding = bottomMiniPlayerExtraPadding,
@@ -699,6 +726,7 @@ private fun MediaPulseRoot(
                         hasDevicePermission = hasDevicePermission,
                         hasVideoPermission = hasVideoPermission,
                         activeDownloads = activeDownloads,
+                        downloadedVideoTrackIds = downloadedVideoTrackIds,
                         playbackState = playbackState,
                         bottomInsetPadding = bottomMiniPlayerExtraPadding,
                         onPlayTrack = { track, list ->
@@ -757,9 +785,20 @@ private fun MediaPulseRoot(
                         onOpenSubFolder = viewModel::openSubFolder,
                         onNavigateFolderUp = viewModel::navigateFolderUp,
                         onCloseFolderBrowser = viewModel::closeFolderBrowser,
-                        onRetryDownload = { track ->
+                        onRetryDownload = { state ->
+                            ensureNotificationPermission()
+                            viewModel.retryDownload(state)
+                        },
+                        onDownloadTrack = { track ->
                             ensureNotificationPermission()
                             viewModel.downloadTrack(track)
+                        },
+                        onDownloadVideo = { track, quality ->
+                            ensureNotificationPermission()
+                            viewModel.downloadVideo(track, quality)
+                        },
+                        onFetchAvailableQualities = { track ->
+                            viewModel.fetchAvailableVideoQualities(track)
                         },
                         onCancelDownload = viewModel::cancelDownload,
                         onDismissFailedDownload = viewModel::dismissFailedDownload,
@@ -790,6 +829,23 @@ private fun MediaPulseRoot(
                         onToggleDirectStreamBuffer = viewModel::setDirectStreamBuffer,
                         onCheckUpdates = { viewModel.checkForUpdates(manual = true) },
                         onOpenUpdateDialog = viewModel::openUpdateDialogIfAvailable,
+                        onDownloadUpdate = {
+                            val update = updateState.availableUpdate
+                            if (update != null) {
+                                val intent = Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse(update.apkUrl),
+                                )
+                                runCatching { context.startActivity(intent) }
+                                    .onFailure {
+                                        uiScope.launch {
+                                            snackbarHostState.showSnackbar(
+                                                "Could not open browser for update link",
+                                            )
+                                        }
+                                    }
+                            }
+                        },
                     )
                 }
             }
@@ -805,8 +861,16 @@ private fun MediaPulseRoot(
             if (resolvedTrack != null) {
                 NowPlayingSheet(
                     playbackState = playbackState.copy(currentTrack = resolvedTrack),
-                    isCurrentTrackDownloaded = downloadedIds.contains(resolvedTrack.id),
-                    activeDownload = activeDownloads[resolvedTrack.id],
+                    isAudioDownloaded = downloadedIds.contains(resolvedTrack.id),
+                    isVideoDownloaded = downloadedVideoTrackIds.contains(resolvedTrack.id),
+                    activeDownloads = listOfNotNull(
+                        activeDownloads[
+                            downloadKeyFor(resolvedTrack.id, DownloadMediaType.AUDIO)
+                        ],
+                        activeDownloads[
+                            downloadKeyFor(resolvedTrack.id, DownloadMediaType.VIDEO)
+                        ],
+                    ),
                     onDismiss = { showFullPlayer = false },
                     onTogglePlayPause = viewModel::togglePlayPause,
                     onSeekTo = viewModel::seekTo,
@@ -822,7 +886,13 @@ private fun MediaPulseRoot(
                     onRemoveQueueIndex = viewModel::removeFromQueue,
                     onDownloadClick = { track ->
                         ensureNotificationPermission()
-                        viewModel.downloadTrack(track)
+                        if (McowAudioApiClient.isYouTubeUrl(track.sourceUrl)) {
+                            // Audio/video chooser, usable even when
+                            // one type is already downloaded.
+                            nowPlayingDownloadChoiceTrack = track
+                        } else {
+                            viewModel.downloadTrack(track)
+                        }
                     },
                     onCancelDownloadClick = viewModel::cancelDownload,
                     onExportMusicClick = viewModel::exportToMusic,
@@ -852,6 +922,38 @@ private fun MediaPulseRoot(
                     onDismiss = viewModel::closeVideoPlayer,
                 )
             }
+        }
+
+        nowPlayingDownloadChoiceTrack?.let { track ->
+            DownloadChoiceDialog(
+                track = track,
+                isAudioDownloaded = downloadedIds.contains(track.id),
+                isVideoDownloaded = downloadedVideoTrackIds.contains(track.id),
+                audioDownloadState = activeDownloads[
+                    downloadKeyFor(track.id, DownloadMediaType.AUDIO)
+                ],
+                videoDownloadState = activeDownloads[
+                    downloadKeyFor(track.id, DownloadMediaType.VIDEO)
+                ],
+                onCancelDownload = { key ->
+                    nowPlayingDownloadChoiceTrack = null
+                    viewModel.cancelDownload(key)
+                },
+                onDownloadAudio = {
+                    nowPlayingDownloadChoiceTrack = null
+                    ensureNotificationPermission()
+                    viewModel.downloadTrack(track)
+                },
+                onDownloadVideo = { quality ->
+                    nowPlayingDownloadChoiceTrack = null
+                    ensureNotificationPermission()
+                    viewModel.downloadVideo(track, quality)
+                },
+                onDismiss = { nowPlayingDownloadChoiceTrack = null },
+                onFetchAvailableQualities = { t ->
+                    viewModel.fetchAvailableVideoQualities(t)
+                },
+            )
         }
 
         val pendingUpdate = updateState.availableUpdate

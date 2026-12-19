@@ -144,3 +144,20 @@ data class DeviceFolderEntity(
         addedAtMillis = addedAtMillis,
     )
 }
+
+/**
+ * Record of a video downloaded in-app (Movies/MediaPulse), keyed by
+ * the source track id. This is the video half of the per-media-type
+ * downloaded state: the audio half is [DownloadedTrackEntity]. The
+ * two are independent, so downloading one never marks the other as
+ * downloaded. [mediaUri] is the MediaStore URI (or file path pre-Q)
+ * so deleting the video from the Library can clear this record.
+ */
+@Entity(tableName = "downloaded_videos")
+data class DownloadedVideoEntity(
+    @PrimaryKey val trackId: String,
+    val title: String,
+    val quality: String,
+    val mediaUri: String,
+    val downloadedAtMillis: Long = System.currentTimeMillis(),
+)

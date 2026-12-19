@@ -39,6 +39,14 @@ class AudioRepository(
     val downloadedTracks: Flow<List<AudioTrack>> =
         audioDao.observeDownloadedTracks().map { list -> list.map { it.toDomain() } }
 
+    /**
+     * Track ids whose VIDEO has been downloaded in-app. Kept separate
+     * from [downloadedTracks] (audio) so each media type shows its own
+     * downloaded tick and neither blocks downloading the other.
+     */
+    val downloadedVideoTrackIds: Flow<Set<String>> =
+        audioDao.observeDownloadedVideos().map { list -> list.map { it.trackId }.toSet() }
+
     private val _mediaStoreTracks = MutableStateFlow<List<AudioTrack>>(emptyList())
     private val _hasDevicePermission = MutableStateFlow(deviceAudioScanner.hasAudioPermission())
     val hasDevicePermission: StateFlow<Boolean> = _hasDevicePermission.asStateFlow()
@@ -222,6 +230,9 @@ class AudioRepository(
             audioDao.deleteImportedAudioByUri(uri)
             audioDao.deleteImportedVideoByUri(uri)
             audioDao.deleteVideoProgress(uri)
+            // Deleting a downloaded video clears its per-type record,
+            // so the item no longer shows the video-downloaded tick.
+            audioDao.deleteDownloadedVideoByUri(uri)
         }
         refreshDeviceAudio()
     }

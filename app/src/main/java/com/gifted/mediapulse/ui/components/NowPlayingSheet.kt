@@ -79,6 +79,7 @@ import androidx.media3.common.Player
 import com.gifted.mediapulse.R
 import com.gifted.mediapulse.data.model.ActiveDownloadState
 import com.gifted.mediapulse.data.model.AudioTrack
+import com.gifted.mediapulse.data.model.DownloadMediaType
 import com.gifted.mediapulse.data.model.DownloadStatus
 import com.gifted.mediapulse.data.model.TrackOrigin
 import com.gifted.mediapulse.playback.PlaybackUiState
@@ -89,8 +90,12 @@ private val SleepTimerOptions = listOf<Int?>(null, 15, 30, 60)
 @Composable
 fun NowPlayingSheet(
     playbackState: PlaybackUiState,
-    isCurrentTrackDownloaded: Boolean,
-    activeDownload: ActiveDownloadState?,
+    /** Audio saved offline (independent of video). */
+    isAudioDownloaded: Boolean,
+    /** Video saved to Movies/MediaPulse (independent of audio). */
+    isVideoDownloaded: Boolean = false,
+    /** Queued/downloading downloads for this track, per media type. */
+    activeDownloads: List<ActiveDownloadState> = emptyList(),
     onDismiss: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
@@ -324,12 +329,12 @@ fun NowPlayingSheet(
 
                     val badgeLabel = when {
                         track.origin == TrackOrigin.DEVICE -> "DEVICE AUDIO"
-                        isCurrentTrackDownloaded -> "OFFLINE DOWNLOAD"
+                        isAudioDownloaded -> "OFFLINE DOWNLOAD"
                         else -> "ONLINE STREAM"
                     }
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = if (isCurrentTrackDownloaded || track.origin == TrackOrigin.DEVICE) {
+                        color = if (isAudioDownloaded || track.origin == TrackOrigin.DEVICE) {
                             MaterialTheme.colorScheme.primaryContainer
                         } else {
                             MaterialTheme.colorScheme.secondaryContainer
@@ -338,7 +343,7 @@ fun NowPlayingSheet(
                         Text(
                             text = badgeLabel,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (isCurrentTrackDownloaded || track.origin == TrackOrigin.DEVICE) {
+                            color = if (isAudioDownloaded || track.origin == TrackOrigin.DEVICE) {
                                 MaterialTheme.colorScheme.onPrimaryContainer
                             } else {
                                 MaterialTheme.colorScheme.onSecondaryContainer
@@ -534,26 +539,58 @@ fun NowPlayingSheet(
                                 }
                             }
 
-                            activeDownload != null &&
-                                (activeDownload.status == DownloadStatus.QUEUED ||
-                                    activeDownload.status == DownloadStatus.DOWNLOADING) -> {
-                                FilledTonalButton(
-                                    onClick = { onCancelDownloadClick(track.id) },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("player_cancel_download"),
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    val pct = activeDownload.progress?.let { "${(it * 100).toInt()}%" } ?: "Buffering…"
-                                    Text("Cancel ($pct)")
+                            activeDownloads.any { it.isActive } -> {
+                                val activeStates = activeDownloads.filter { it.isActive }
+                                activeStates.forEach { state ->
+                                    FilledTonalButton(
+                                        onClick = { onCancelDownloadClick(state.downloadKey) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag(
+                                                "player_cancel_${state.mediaType.name.lowercase()}",
+                                            ),
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        val typeLabel = if (
+                                            state.mediaType == DownloadMediaType.VIDEO
+                                        ) {
+                                            "video"
+                                        } else {
+                                            "audio"
+                                        }
+                                        val pct = when {
+                                            state.status == DownloadStatus.QUEUED -> "Queued"
+                                            else -> state.progress?.let {
+                                                "${(it * 100).toInt()}%"
+                                            } ?: "…"
+                                        }
+                                        Text("Cancel $typeLabel ($pct)")
+                                    }
+                                }
+                                if (activeStates.size == 1) {
+                                    // The other media type can still start.
+                                    FilledTonalButton(
+                                        onClick = { onDownloadClick(track) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("player_download_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Download,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Download")
+                                    }
                                 }
                             }
 
-                            isCurrentTrackDownloaded -> {
+                            isAudioDownloaded -> {
                                 FilledTonalButton(
                                     onClick = { onExportMusicClick(track) },
                                     modifier = Modifier
@@ -598,7 +635,13 @@ fun NowPlayingSheet(
                                         modifier = Modifier.size(18.dp),
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(stringResource(R.string.download_track))
+                                    Text(
+                                        if (isVideoDownloaded) {
+                                            "Download audio / video"
+                                        } else {
+                                            stringResource(R.string.download_track)
+                                        },
+                                    )
                                 }
 
                                 FilledTonalButton(
@@ -619,7 +662,30 @@ fun NowPlayingSheet(
                         }
                     }
 
-                    if (isCurrentTrackDownloaded) {
+                    if (track.origin != TrackOrigin.DEVICE &&
+                        isAudioDownloaded &&
+                        activeDownloads.none { it.isActive }
+                    ) {
+                        // Audio is saved, but video (or a re-download)
+                        // must stay reachable from here.
+                        Spacer(modifier = Modifier.height(10.dp))
+                        FilledTonalButton(
+                            onClick = { onDownloadClick(track) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("player_download_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Download audio / video")
+                        }
+                    }
+
+                    if (isAudioDownloaded) {
                         Spacer(modifier = Modifier.height(8.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -632,7 +698,26 @@ fun NowPlayingSheet(
                                 modifier = Modifier.size(15.dp),
                             )
                             Text(
-                                text = "Saved offline (${formatBytes(track.fileSizeBytes)})",
+                                text = "Audio saved offline (${formatBytes(track.fileSizeBytes)})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                    if (isVideoDownloaded) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = "Video saved to Movies/MediaPulse",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                             )

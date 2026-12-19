@@ -38,7 +38,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.gifted.mediapulse.data.model.ActiveDownloadState
 import com.gifted.mediapulse.data.model.AudioTrack
+import com.gifted.mediapulse.data.model.DownloadStatus
 import com.gifted.mediapulse.data.network.YtGiftedApiClient
 import kotlinx.coroutines.CancellationException
 
@@ -90,6 +92,14 @@ fun DownloadChoiceDialog(
     onDownloadVideo: (quality: String) -> Unit,
     onDismiss: () -> Unit,
     onFetchAvailableQualities: suspend (AudioTrack) -> List<String> = { emptyList() },
+    /** Per-media-type downloaded state: tick on the saved option,
+     *  the other option stays enabled; saved option re-downloads. */
+    isAudioDownloaded: Boolean = false,
+    isVideoDownloaded: Boolean = false,
+    audioDownloadState: ActiveDownloadState? = null,
+    videoDownloadState: ActiveDownloadState? = null,
+    /** Cancel one download by its download key. */
+    onCancelDownload: (String) -> Unit = {},
 ) {
     MediaChoiceDialog(
         track = track,
@@ -102,6 +112,11 @@ fun DownloadChoiceDialog(
         onVideoQuality = onDownloadVideo,
         onDismiss = onDismiss,
         onFetchAvailableQualities = onFetchAvailableQualities,
+        isAudioDownloaded = isAudioDownloaded,
+        isVideoDownloaded = isVideoDownloaded,
+        audioDownloadState = audioDownloadState,
+        videoDownloadState = videoDownloadState,
+        onCancelDownload = onCancelDownload,
     )
 }
 
@@ -122,6 +137,11 @@ private fun MediaChoiceDialog(
     onVideoQuality: (quality: String) -> Unit,
     onDismiss: () -> Unit,
     onFetchAvailableQualities: suspend (AudioTrack) -> List<String>,
+    isAudioDownloaded: Boolean = false,
+    isVideoDownloaded: Boolean = false,
+    audioDownloadState: ActiveDownloadState? = null,
+    videoDownloadState: ActiveDownloadState? = null,
+    onCancelDownload: (String) -> Unit = {},
 ) {
     var step by remember(track.id) { mutableStateOf(ChoiceStep.CHOICE) }
 
@@ -151,36 +171,26 @@ private fun MediaChoiceDialog(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Button(
+                        ChoiceOption(
+                            label = audioLabel,
+                            icon = Icons.Rounded.GraphicEq,
+                            filled = true,
+                            testTag = "media_choice_audio",
+                            isDownloaded = isAudioDownloaded,
+                            downloadState = audioDownloadState,
                             onClick = onAudio,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("media_choice_audio"),
-                            shape = RoundedCornerShape(14.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.GraphicEq,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(audioLabel)
-                        }
-                        OutlinedButton(
+                            onCancelDownload = onCancelDownload,
+                        )
+                        ChoiceOption(
+                            label = videoLabel,
+                            icon = videoIcon,
+                            filled = false,
+                            testTag = "media_choice_video",
+                            isDownloaded = isVideoDownloaded,
+                            downloadState = videoDownloadState,
                             onClick = { step = ChoiceStep.QUALITY },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("media_choice_video"),
-                            shape = RoundedCornerShape(14.dp),
-                        ) {
-                            Icon(
-                                imageVector = videoIcon,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(videoLabel)
-                        }
+                            onCancelDownload = onCancelDownload,
+                        )
                     }
                 }
 
@@ -344,5 +354,104 @@ private fun VideoQualityStep(
             }
             Spacer(modifier = Modifier.height(2.dp))
         }
+    }
+}
+
+/**
+ * One option in the chooser. In download mode it reflects that media
+ * type's own state only: a tick + "Downloaded" when already saved
+ * (tapping re-downloads), progress + a cancel action while that type
+ * is queued/downloading, and it never disables the other type.
+ */
+@Composable
+private fun ChoiceOption(
+    label: String,
+    icon: ImageVector,
+    filled: Boolean,
+    testTag: String,
+    isDownloaded: Boolean,
+    downloadState: ActiveDownloadState?,
+    onClick: () -> Unit,
+    onCancelDownload: (String) -> Unit,
+) {
+    val activeState = downloadState?.takeIf { it.isActive }
+    val buttonLabel = when {
+        activeState?.status == DownloadStatus.QUEUED ->
+            label.replaceFirst("Download", "Queued") + "…"
+        activeState != null -> {
+            val pct = activeState.progress?.let { " ${(it * 100).toInt()}%" } ?: "…"
+            label.replaceFirst("Download", "Downloading") + pct
+        }
+        isDownloaded -> "$label again"
+        else -> label
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (filled) {
+            Button(
+                onClick = onClick,
+                enabled = activeState == null,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag(testTag),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                ChoiceOptionContent(icon, buttonLabel, isDownloaded && activeState == null)
+            }
+        } else {
+            OutlinedButton(
+                onClick = onClick,
+                enabled = activeState == null,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag(testTag),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                ChoiceOptionContent(icon, buttonLabel, isDownloaded && activeState == null)
+            }
+        }
+        if (activeState != null) {
+            TextButton(
+                onClick = { onCancelDownload(activeState.downloadKey) },
+                modifier = Modifier.testTag("${testTag}_cancel"),
+            ) {
+                Text(
+                    if (activeState.status == DownloadStatus.QUEUED) {
+                        "Cancel queued download"
+                    } else {
+                        "Cancel this download"
+                    },
+                )
+            }
+        } else if (isDownloaded) {
+            Text(
+                text = "Already downloaded — tap to download again",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChoiceOptionContent(
+    icon: ImageVector,
+    label: String,
+    showDownloadedTick: Boolean,
+) {
+    Icon(
+        imageVector = icon,
+        contentDescription = null,
+        modifier = Modifier.size(20.dp),
+    )
+    Spacer(modifier = Modifier.width(8.dp))
+    Text(label)
+    if (showDownloadedTick) {
+        Spacer(modifier = Modifier.width(8.dp))
+        Icon(
+            imageVector = Icons.Rounded.CheckCircle,
+            contentDescription = "Downloaded",
+            modifier = Modifier.size(18.dp),
+        )
     }
 }

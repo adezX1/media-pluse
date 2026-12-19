@@ -15,8 +15,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         VideoProgressEntity::class,
         ImportedVideoEntity::class,
         DeviceFolderEntity::class,
+        DownloadedVideoEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class PulseWaveDatabase : RoomDatabase() {
@@ -89,13 +90,33 @@ abstract class PulseWaveDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Per-media-type downloaded state: record of in-app
+                // video downloads, keyed by source track id, separate
+                // from downloaded_tracks (audio).
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `downloaded_videos` (
+                        `trackId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `quality` TEXT NOT NULL,
+                        `mediaUri` TEXT NOT NULL,
+                        `downloadedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`trackId`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun getInstance(context: Context): PulseWaveDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     PulseWaveDatabase::class.java,
                     "pulsewave_db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { instance = it }
             }
     }
 }

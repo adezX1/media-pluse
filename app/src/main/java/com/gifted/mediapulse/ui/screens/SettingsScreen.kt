@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -36,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -105,6 +108,7 @@ fun SettingsScreen(
     onToggleDirectStreamBuffer: (Boolean) -> Unit,
     onCheckUpdates: () -> Unit,
     onOpenUpdateDialog: () -> Unit,
+    onDownloadUpdate: () -> Unit = onOpenUpdateDialog,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -273,63 +277,127 @@ fun SettingsScreen(
                 }
             }
 
-            // App Updates Card (GitHub Releases)
+            // App Updates Card. Silent auto checks on app open fill
+            // this in when a newer version exists: version, changelog
+            // and the download action stay here even if the update
+            // dialog was dismissed.
             item(key = "updates_card") {
+                val availableUpdate = updateState.availableUpdate
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
                     color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                    border = BorderStroke(
+                        1.dp,
+                        if (availableUpdate != null) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                        } else {
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                        },
+                    ),
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(18.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SystemUpdate,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "App Updates",
-                                style = MaterialTheme.typography.titleMedium,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
                             )
-                            val subtitle = updateState.statusMessage
-                                ?: "Installed: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})"
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (updateState.availableUpdate != null) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                        }
-                        if (updateState.isChecking) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(24.dp),
-                                strokeWidth = 2.5.dp,
-                            )
-                        } else if (updateState.availableUpdate != null) {
-                            FilledTonalButton(
-                                onClick = onOpenUpdateDialog,
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier.testTag("settings_view_update_button"),
-                            ) {
-                                Text("Update")
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "App Updates",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                val subtitle = updateState.statusMessage
+                                    ?: "Installed: v${BuildConfig.VERSION_NAME} " +
+                                    "(Build ${BuildConfig.VERSION_CODE})"
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (availableUpdate != null) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
                             }
-                        } else {
-                            FilledTonalButton(
-                                onClick = onCheckUpdates,
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier.testTag("settings_check_updates_button"),
+                            if (updateState.isChecking) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(24.dp),
+                                    strokeWidth = 2.5.dp,
+                                )
+                            } else if (availableUpdate == null) {
+                                FilledTonalButton(
+                                    onClick = onCheckUpdates,
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier.testTag("settings_check_updates_button"),
+                                ) {
+                                    Text("Check")
+                                }
+                            }
+                        }
+
+                        if (availableUpdate != null) {
+                            Text(
+                                text = availableUpdate.title.ifBlank {
+                                    "MediaPulse ${availableUpdate.tagName}"
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = "v${BuildConfig.VERSION_NAME} → " +
+                                    availableUpdate.tagName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (availableUpdate.changelog.isNotEmpty()) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "What's new",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    availableUpdate.changelog.forEach { entry ->
+                                        Text(
+                                            text = "• $entry",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                }
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("Check")
+                                Button(
+                                    onClick = onDownloadUpdate,
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("settings_download_update_button"),
+                                ) {
+                                    Text("Download update")
+                                }
+                                TextButton(
+                                    onClick = onCheckUpdates,
+                                    modifier = Modifier.testTag(
+                                        "settings_check_updates_button",
+                                    ),
+                                ) {
+                                    Text("Check again")
+                                }
                             }
                         }
                     }

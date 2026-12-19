@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import com.gifted.mediapulse.R
 import com.gifted.mediapulse.data.model.ActiveDownloadState
 import com.gifted.mediapulse.data.model.AudioTrack
+import com.gifted.mediapulse.data.model.DownloadMediaType
 import com.gifted.mediapulse.data.model.DownloadStatus
 import com.gifted.mediapulse.data.model.TrackOrigin
 
@@ -56,11 +57,23 @@ fun TrackListItem(
     track: AudioTrack,
     isCurrentTrack: Boolean,
     isPlaying: Boolean,
-    isDownloaded: Boolean,
-    downloadState: ActiveDownloadState?,
+    /** Audio of this item is saved offline (its own tick). */
+    isAudioDownloaded: Boolean,
+    /** Video of this item is saved (its own tick, independent). */
+    isVideoDownloaded: Boolean = false,
+    /** Active/queued downloads for this item, per media type. */
+    downloadStates: List<ActiveDownloadState> = emptyList(),
+    /** Whether this row offers downloading at all (online/YouTube). */
+    canDownload: Boolean = true,
     onPlayClick: () -> Unit,
+    /** Opens download options; usable even when one type is saved. */
     onDownloadClick: () -> Unit,
-    onCancelDownloadClick: () -> Unit,
+    /**
+     * Tapping the progress ring: opens download options when those
+     * exist (so the other type can start / this one can cancel from
+     * the chooser), otherwise cancels the active download.
+     */
+    onActiveDownloadClick: () -> Unit = onDownloadClick,
     onPlayNextClick: () -> Unit,
     onAddToQueueClick: () -> Unit,
     onDeleteDownloadClick: (() -> Unit)? = null,
@@ -212,16 +225,20 @@ fun TrackListItem(
                     }
                 }
 
-                downloadState != null &&
-                    (downloadState.status == DownloadStatus.QUEUED ||
-                        downloadState.status == DownloadStatus.DOWNLOADING) -> {
+                downloadStates.any { it.isActive } -> {
+                    val activeStates = downloadStates.filter { it.isActive }
+                    val shownState = activeStates.firstOrNull {
+                        it.status == DownloadStatus.DOWNLOADING
+                    } ?: activeStates.first()
                     IconButton(
-                        onClick = onCancelDownloadClick,
-                        modifier = Modifier.testTag("cancel_download_${track.id}"),
+                        onClick = onActiveDownloadClick,
+                        modifier = Modifier.testTag("active_download_${track.id}"),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            val progress = downloadState.progress
-                            if (progress != null) {
+                            val progress = shownState.progress
+                            if (progress != null &&
+                                shownState.status == DownloadStatus.DOWNLOADING
+                            ) {
                                 CircularProgressIndicator(
                                     progress = { progress },
                                     modifier = Modifier.size(28.dp),
@@ -236,8 +253,17 @@ fun TrackListItem(
                                 )
                             }
                             Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = stringResource(R.string.cancel_download),
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = when {
+                                    activeStates.size > 1 ->
+                                        "Downloading audio and video — tap for download options"
+                                    shownState.status == DownloadStatus.QUEUED ->
+                                        "Download queued — tap for download options"
+                                    shownState.mediaType == DownloadMediaType.VIDEO ->
+                                        "Downloading video — tap for download options"
+                                    else ->
+                                        "Downloading audio — tap for download options"
+                                },
                                 modifier = Modifier.size(14.dp),
                                 tint = MaterialTheme.colorScheme.onSurface,
                             )
@@ -245,14 +271,24 @@ fun TrackListItem(
                     }
                 }
 
-                isDownloaded -> {
+                isAudioDownloaded || isVideoDownloaded -> {
+                    // Tick shows what is saved, but the button stays
+                    // usable: tapping opens download options so the
+                    // other media type (or a re-download) is reachable.
                     IconButton(
-                        onClick = onPlayClick,
+                        onClick = onDownloadClick,
                         modifier = Modifier.testTag("downloaded_badge_${track.id}"),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = "Downloaded offline",
+                            contentDescription = when {
+                                isAudioDownloaded && isVideoDownloaded ->
+                                    "Audio and video downloaded — tap for download options"
+                                isVideoDownloaded ->
+                                    "Video downloaded — tap to download audio"
+                                else ->
+                                    "Audio downloaded — tap to download video"
+                            },
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(22.dp),
                         )
@@ -310,9 +346,19 @@ fun TrackListItem(
                             onAddToQueueClick()
                         },
                     )
-                    if (track.origin == TrackOrigin.ONLINE && !isDownloaded && downloadState == null) {
+                    if (canDownload && track.origin != TrackOrigin.DEVICE) {
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.download_track)) },
+                            text = {
+                                Text(
+                                    if (isAudioDownloaded || isVideoDownloaded ||
+                                        downloadStates.any { it.isActive }
+                                    ) {
+                                        "Download audio / video"
+                                    } else {
+                                        stringResource(R.string.download_track)
+                                    },
+                                )
+                            },
                             leadingIcon = {
                                 Icon(Icons.Rounded.Download, contentDescription = null)
                             },
@@ -322,7 +368,7 @@ fun TrackListItem(
                             },
                         )
                     }
-                    if (isDownloaded && onExportMusicClick != null) {
+                    if (isAudioDownloaded && onExportMusicClick != null) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.export_music)) },
                             leadingIcon = {
@@ -334,7 +380,7 @@ fun TrackListItem(
                             },
                         )
                     }
-                    if ((isDownloaded || track.origin == TrackOrigin.DEVICE) && onShareClick != null) {
+                    if ((isAudioDownloaded || track.origin == TrackOrigin.DEVICE) && onShareClick != null) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.share_audio)) },
                             leadingIcon = {
@@ -346,7 +392,7 @@ fun TrackListItem(
                             },
                         )
                     }
-                    if (isDownloaded && onDeleteDownloadClick != null) {
+                    if (isAudioDownloaded && onDeleteDownloadClick != null) {
                         DropdownMenuItem(
                             text = {
                                 Text(

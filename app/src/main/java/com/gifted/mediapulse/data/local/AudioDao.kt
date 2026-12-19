@@ -20,6 +20,18 @@ interface AudioDao {
     @Query("DELETE FROM downloaded_tracks WHERE id = :id")
     suspend fun deleteDownloadedTrack(id: String)
 
+    @Query("SELECT * FROM downloaded_videos ORDER BY downloadedAtMillis DESC")
+    fun observeDownloadedVideos(): Flow<List<DownloadedVideoEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDownloadedVideo(video: DownloadedVideoEntity)
+
+    @Query("DELETE FROM downloaded_videos WHERE trackId = :trackId")
+    suspend fun deleteDownloadedVideo(trackId: String)
+
+    @Query("DELETE FROM downloaded_videos WHERE mediaUri = :mediaUri")
+    suspend fun deleteDownloadedVideoByUri(mediaUri: String)
+
     @Query("SELECT * FROM imported_audio ORDER BY importedAtMillis DESC")
     fun observeImportedAudio(): Flow<List<ImportedAudioEntity>>
 

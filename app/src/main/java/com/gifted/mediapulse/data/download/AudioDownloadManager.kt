@@ -12,10 +12,13 @@ import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import com.gifted.mediapulse.data.local.AudioDao
 import com.gifted.mediapulse.data.local.DownloadedTrackEntity
+import com.gifted.mediapulse.data.local.DownloadedVideoEntity
 import com.gifted.mediapulse.data.local.PreferencesRepository
 import com.gifted.mediapulse.data.model.ActiveDownloadState
 import com.gifted.mediapulse.data.model.AudioTrack
+import com.gifted.mediapulse.data.model.DownloadMediaType
 import com.gifted.mediapulse.data.model.DownloadStatus
+import com.gifted.mediapulse.data.model.downloadKeyFor
 import com.gifted.mediapulse.data.network.McowAudioApiClient
 import com.gifted.mediapulse.data.network.NetworkErrorSanitizer
 import com.gifted.mediapulse.data.network.NetworkMonitor
@@ -31,6 +34,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -57,7 +61,23 @@ class AudioDownloadManager(
     private val networkMonitor: NetworkMonitor,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * Jobs keyed by download key (track id for audio, "video_<id>"
+     * for video), so audio and video of the same item are fully
+     * independent downloads. Guarded by [enqueueLock] for the
+     * check-then-register step so rapid double taps cannot start two
+     * jobs for the same item+type.
+     */
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val enqueueLock = Any()
+
+    /**
+     * At most [DownloadGate.MAX_CONCURRENT_DOWNLOADS] downloads
+     * (audio + video combined) progress at once; the rest queue in
+     * QUEUED state and start automatically as slots free.
+     */
+    private val downloadGate = DownloadGate()
 
     private val _activeDownloads = MutableStateFlow<Map<String, ActiveDownloadState>>(emptyMap())
     val activeDownloads: StateFlow<Map<String, ActiveDownloadState>> = _activeDownloads.asStateFlow()
@@ -69,65 +89,89 @@ class AudioDownloadManager(
         get() = File(context.filesDir, "audio").apply { if (!exists()) mkdirs() }
 
     fun enqueueDownload(track: AudioTrack) {
-        if (activeJobs.containsKey(track.id)) return
-
-        _activeDownloads.update { current ->
-            current + (track.id to ActiveDownloadState(
-                track = track,
-                status = DownloadStatus.QUEUED,
-                attempt = 1,
-                maxAttempts = MAX_ATTEMPTS,
-            ))
-        }
-        notificationHelper.showProgress(
-            downloadId = track.id,
-            title = track.title,
-            statusText = "Preparing audio stream…",
-            progressPercent = null,
-        )
-
-        val job = scope.launch {
-            try {
-                performDownloadWithRetries(track)
-            } catch (_: CancellationException) {
-                _activeDownloads.update { it - track.id }
-                notificationHelper.cancelNotification(track.id)
-            } catch (t: Throwable) {
-                val msg = NetworkErrorSanitizer.userFriendlyMessage(
-                    error = t,
-                    fallback = "Download failed after $MAX_ATTEMPTS attempts. Tap retry to try again.",
-                    isOffline = !networkMonitor.isCurrentlyOnline(),
-                )
-                _activeDownloads.update { current ->
-                    current + (track.id to ActiveDownloadState(
-                        track = track,
-                        status = DownloadStatus.FAILED,
-                        attempt = MAX_ATTEMPTS,
-                        maxAttempts = MAX_ATTEMPTS,
-                        errorMessage = msg,
-                    ))
+        val key = downloadKeyFor(track.id, DownloadMediaType.AUDIO)
+        val job: Job
+        synchronized(enqueueLock) {
+            if (activeJobs.containsKey(key)) return
+            job = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    downloadGate.withSlot {
+                        performDownloadWithRetries(track)
+                    }
+                } catch (_: CancellationException) {
+                    // Only clear state if no newer download for the
+                    // same item+type has already replaced this one.
+                    val registered = activeJobs[key]
+                    if (registered == null || registered == coroutineContext[Job]) {
+                        _activeDownloads.update { it - key }
+                        notificationHelper.cancelNotification(key)
+                    }
+                } catch (t: Throwable) {
+                    val msg = NetworkErrorSanitizer.userFriendlyMessage(
+                        error = t,
+                        fallback = "Download failed after $MAX_ATTEMPTS attempts. Tap retry to try again.",
+                        isOffline = !networkMonitor.isCurrentlyOnline(),
+                    )
+                    _activeDownloads.update { current ->
+                        current + (key to ActiveDownloadState(
+                            track = track,
+                            status = DownloadStatus.FAILED,
+                            mediaType = DownloadMediaType.AUDIO,
+                            attempt = MAX_ATTEMPTS,
+                            maxAttempts = MAX_ATTEMPTS,
+                            errorMessage = msg,
+                        ))
+                    }
+                    notificationHelper.showFailed(key, track.title, msg)
+                } finally {
+                    coroutineContext[Job]?.let { activeJobs.remove(key, it) }
                 }
-                notificationHelper.showFailed(track.id, track.title, msg)
-            } finally {
-                activeJobs.remove(track.id)
             }
+            activeJobs[key] = job
+            _activeDownloads.update { current ->
+                current + (key to ActiveDownloadState(
+                    track = track,
+                    status = DownloadStatus.QUEUED,
+                    mediaType = DownloadMediaType.AUDIO,
+                    attempt = 1,
+                    maxAttempts = MAX_ATTEMPTS,
+                ))
+            }
+            notificationHelper.showProgress(
+                downloadId = key,
+                title = track.title,
+                statusText = if (downloadGate.availableSlots > 0) {
+                    "Preparing audio stream…"
+                } else {
+                    "Queued — starts automatically when a download slot frees"
+                },
+                progressPercent = null,
+            )
+            job.start()
         }
-        activeJobs[track.id] = job
     }
 
-    fun cancelDownload(trackId: String) {
-        activeJobs.remove(trackId)?.cancel()
-        activeJobs.remove("video_$trackId")?.cancel()
-        notificationHelper.cancelNotification("video_$trackId")
-        _activeDownloads.update { it - trackId }
-        notificationHelper.cancelNotification(trackId)
-        val tempFile = File(audioDir, "${sanitizeFileName(trackId)}.part")
-        if (tempFile.exists()) tempFile.delete()
+    /**
+     * Cancel exactly one download, identified by its download key
+     * (track id for audio, "video_<id>" for video). Cancelling the
+     * audio of an item never touches its video download, and the
+     * other way round. Works for queued downloads too: they are
+     * removed before ever taking a slot.
+     */
+    fun cancelDownload(downloadKey: String) {
+        val job = synchronized(enqueueLock) { activeJobs.remove(downloadKey) }
+        job?.cancel()
+        _activeDownloads.update { it - downloadKey }
+        notificationHelper.cancelNotification(downloadKey)
+        if (!downloadKey.startsWith("video_")) {
+            val tempFile = File(audioDir, "${sanitizeFileName(downloadKey)}.part")
+            if (tempFile.exists()) tempFile.delete()
+        }
     }
 
-    fun dismissFailedDownload(trackId: String) {
-        _activeDownloads.update { it - trackId }
-        notificationHelper.cancelNotification(trackId)
+    fun dismissFailedDownload(downloadKey: String) {
+        _activeDownloads.update { it - downloadKey }
+        notificationHelper.cancelNotification(downloadKey)
     }
 
     /**
@@ -398,7 +442,7 @@ class AudioDownloadManager(
                     _activeDownloads.update { current ->
                         current + (track.id to ActiveDownloadState(
                             track = track,
-                            status = DownloadStatus.QUEUED,
+                            status = DownloadStatus.DOWNLOADING,
                             attempt = attempt + 1,
                             maxAttempts = MAX_ATTEMPTS,
                         ))
@@ -475,66 +519,93 @@ class AudioDownloadManager(
         track: AudioTrack,
         quality: String = YtGiftedApiClient.DEFAULT_QUALITY,
     ) {
-        val jobId = "video_${track.id}"
-        if (activeJobs.containsKey(jobId)) return
-
-        _activeDownloads.update { current ->
-            current + (track.id to ActiveDownloadState(
-                track = track,
-                status = DownloadStatus.QUEUED,
-                attempt = 1,
-                maxAttempts = 1,
-            ))
-        }
-        notificationHelper.showProgress(
-            downloadId = jobId,
-            title = track.title,
-            statusText = "Preparing video download ($quality)…",
-            progressPercent = null,
-        )
-
-        val job = scope.launch {
-            try {
-                val actualQuality = performVideoDownload(track, quality)
-                _activeDownloads.update { it - track.id }
-                notificationHelper.showCompleted(
-                    downloadId = jobId,
-                    title = track.title,
-                    message = "Saved video ($actualQuality) to Movies/MediaPulse",
-                )
-                _events.tryEmit("Saved video ($actualQuality) to Library")
-            } catch (_: CancellationException) {
-                _activeDownloads.update { it - track.id }
-                notificationHelper.cancelNotification(jobId)
-            } catch (t: Throwable) {
-                val msg = NetworkErrorSanitizer.userFriendlyMessage(
-                    error = t,
-                    fallback = "Video download failed. Please check your connection and try again.",
-                    isOffline = !networkMonitor.isCurrentlyOnline(),
-                )
-                _activeDownloads.update { current ->
-                    current + (track.id to ActiveDownloadState(
-                        track = track,
-                        status = DownloadStatus.FAILED,
-                        attempt = 1,
-                        maxAttempts = 1,
-                        errorMessage = msg,
-                    ))
+        val key = downloadKeyFor(track.id, DownloadMediaType.VIDEO)
+        synchronized(enqueueLock) {
+            if (activeJobs.containsKey(key)) return
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    val (actualQuality, mediaUri) = downloadGate.withSlot {
+                        performVideoDownload(track, quality)
+                    }
+                    // Record the video half of the per-type downloaded
+                    // state; the audio record (if any) is untouched.
+                    audioDao.upsertDownloadedVideo(
+                        DownloadedVideoEntity(
+                            trackId = track.id,
+                            title = track.title,
+                            quality = actualQuality,
+                            mediaUri = mediaUri,
+                        ),
+                    )
+                    _activeDownloads.update { it - key }
+                    notificationHelper.showCompleted(
+                        downloadId = key,
+                        title = track.title,
+                        message = "Saved video ($actualQuality) to Movies/MediaPulse",
+                    )
+                    _events.tryEmit("Saved video ($actualQuality) to Library")
+                } catch (_: CancellationException) {
+                    val registered = activeJobs[key]
+                    if (registered == null || registered == coroutineContext[Job]) {
+                        _activeDownloads.update { it - key }
+                        notificationHelper.cancelNotification(key)
+                    }
+                } catch (t: Throwable) {
+                    val msg = NetworkErrorSanitizer.userFriendlyMessage(
+                        error = t,
+                        fallback = "Video download failed. Please check your connection and try again.",
+                        isOffline = !networkMonitor.isCurrentlyOnline(),
+                    )
+                    _activeDownloads.update { current ->
+                        current + (key to ActiveDownloadState(
+                            track = track,
+                            status = DownloadStatus.FAILED,
+                            mediaType = DownloadMediaType.VIDEO,
+                            attempt = 1,
+                            maxAttempts = 1,
+                            errorMessage = msg,
+                            quality = quality,
+                        ))
+                    }
+                    notificationHelper.showFailed(key, track.title, msg)
+                    _events.tryEmit(msg)
+                } finally {
+                    coroutineContext[Job]?.let { activeJobs.remove(key, it) }
                 }
-                notificationHelper.showFailed(jobId, track.title, msg)
-                _events.tryEmit(msg)
-            } finally {
-                activeJobs.remove(jobId)
             }
+            activeJobs[key] = job
+            _activeDownloads.update { current ->
+                current + (key to ActiveDownloadState(
+                    track = track,
+                    status = DownloadStatus.QUEUED,
+                    mediaType = DownloadMediaType.VIDEO,
+                    attempt = 1,
+                    maxAttempts = 1,
+                    quality = quality,
+                ))
+            }
+            notificationHelper.showProgress(
+                downloadId = key,
+                title = track.title,
+                statusText = if (downloadGate.availableSlots > 0) {
+                    "Preparing video download ($quality)…"
+                } else {
+                    "Queued — starts automatically when a download slot frees"
+                },
+                progressPercent = null,
+            )
+            job.start()
         }
-        activeJobs[jobId] = job
     }
 
-    private suspend fun performVideoDownload(track: AudioTrack, quality: String): String {
+    private suspend fun performVideoDownload(
+        track: AudioTrack,
+        quality: String,
+    ): Pair<String, String> {
         if (!networkMonitor.isCurrentlyOnline()) {
             throw IOException("No internet connection. Reconnect and tap retry.")
         }
-        val jobId = "video_${track.id}"
+        val jobId = downloadKeyFor(track.id, DownloadMediaType.VIDEO)
         val info = ytGiftedApiClient.resolveMedia(track.sourceUrl, quality)
         val url = info.downloadVideoUrl.takeIf { it.startsWith("http") }
             ?: throw IOException("Video service returned no video download link.")
@@ -545,14 +616,17 @@ class AudioDownloadManager(
         val mimeType = if (extension == "webm") "video/webm" else "video/mp4"
 
         _activeDownloads.update { current ->
-            current + (track.id to ActiveDownloadState(
+            current + (jobId to ActiveDownloadState(
                 track = track,
                 status = DownloadStatus.DOWNLOADING,
+                mediaType = DownloadMediaType.VIDEO,
                 attempt = 1,
                 maxAttempts = 1,
+                quality = quality,
             ))
         }
 
+        var savedMediaUri = ""
         apiClient.openStreamCall(url).use { response ->
             if (!response.isSuccessful) {
                 throw IOException("Video download failed (HTTP ${response.code})")
@@ -584,14 +658,16 @@ class AudioDownloadManager(
                             null
                         }
                         _activeDownloads.update { current ->
-                            current + (track.id to ActiveDownloadState(
+                            current + (jobId to ActiveDownloadState(
                                 track = track,
                                 status = DownloadStatus.DOWNLOADING,
+                                mediaType = DownloadMediaType.VIDEO,
                                 bytesDownloaded = downloaded,
                                 totalBytes = totalBytes,
                                 progress = progress,
                                 attempt = 1,
                                 maxAttempts = 1,
+                                quality = quality,
                             ))
                         }
                         val pct = progress?.let { (it * 100).toInt() }
@@ -633,6 +709,7 @@ class AudioDownloadManager(
                     values.clear()
                     values.put(MediaStore.Video.Media.IS_PENDING, 0)
                     resolver.update(uri, values, null, null)
+                    savedMediaUri = uri.toString()
                 } catch (e: Throwable) {
                     resolver.delete(uri, null, null)
                     throw e
@@ -643,12 +720,14 @@ class AudioDownloadManager(
                 val mediaPulseDir = File(dir, "MediaPulse").apply {
                     if (!exists()) mkdirs()
                 }
-                FileOutputStream(File(mediaPulseDir, fileName)).use { out ->
+                val targetFile = File(mediaPulseDir, fileName)
+                FileOutputStream(targetFile).use { out ->
                     copyVideoTo(out)
                 }
+                savedMediaUri = targetFile.absolutePath
             }
         }
-        return actualQuality
+        return actualQuality to savedMediaUri
     }
 
     private suspend fun performDownloadOnce(track: AudioTrack, attempt: Int) {
