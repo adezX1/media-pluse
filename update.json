@@ -1,16 +1,17 @@
 {
-  "versionCode": 2,
-  "versionName": "1.0.1",
-  "tagName": "v1.0.1",
-  "mandatory": false,
-  "title": "MediaPulse v1.0.1",
-  "changelog": [
-    "Developer contact links in Settings: GitHub, Telegram, WhatsApp Updates Channel, TikTok and YouTube",
-    "Fixed deleting downloaded and device audio/video: deletes are now verified, the library updates immediately without a manual rescan, and success is only reported for items actually deleted",
-    "Mini-player now has an X button to close it and stop playback completely",
-    "Multi-select delete: long-press library items to select several audio/video files and delete them together",
-    "Fixed the in-app updater so it checks the correct GitHub repository for new versions"
-  ],
-  "apkUrl": "https://github.com/mauricegift/media-pulse/releases/latest/download/app-release.apk",
-  "releaseNotesUrl": "https://github.com/mauricegift/media-pulse/releases/latest"
+    "apkUrl": "https://github.com/mauricegift/media-pulse/releases/latest/download/app-release.apk",
+    "changelog": [
+        "Fixed the notification repeat/shuffle button: it now appears in the notification and system media controls \u2014 tap to cycle Repeat off, Repeat all, Repeat one and Shuffle",
+        "Notification player repeat/shuffle mode stays in sync with the in-app player controls",
+        "Developer contact links in Settings: GitHub, Telegram, WhatsApp Updates Channel, TikTok and YouTube",
+        "Fixed deleting downloaded and device audio/video: deletes are now verified, the library updates immediately without a manual rescan, and success is only reported for items actually deleted",
+        "Mini-player now has an X button to close it and stop playback completely",
+        "Multi-select delete: long-press library items to select several audio/video files and delete them together"
+    ],
+    "mandatory": false,
+    "releaseNotesUrl": "https://github.com/mauricegift/media-pulse/releases/latest",
+    "tagName": "v1.0.2",
+    "title": "MediaPulse v1.0.2",
+    "versionCode": 3,
+    "versionName": "1.0.2"
 }
