@@ -2,6 +2,7 @@ package com.gifted.mediapulse.playback
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.core.content.ContextCompat
@@ -399,6 +400,52 @@ class PlaybackControllerManager(
         syncFromPlayer()
     }
 
+    /**
+     * Close the player completely (mini-player X): stop playback,
+     * clear the queue/current track so the mini-player disappears
+     * and does not reappear, and stop the playback service so its
+     * notification is dismissed. Playing a new track afterwards
+     * reconnects to a fresh service via [awaitController].
+     */
+    fun stopAndClearPlayback() {
+        // Invalidate any in-flight stream resolution / queue work so
+        // nothing restarts playback after the close.
+        queueGeneration++
+        queueResolveJob?.cancel()
+        queueResolveJob = null
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        stopPositionUpdates()
+        mcowFallbackAttemptedTrackId = null
+        ytFallbackAttemptedTrackId = null
+        localRetryAttemptedTrackId = null
+        queueLock.clear()
+
+        val ctrl = controller
+        if (ctrl != null) {
+            ctrl.removeListener(playerListener)
+            runCatching {
+                ctrl.pause()
+                ctrl.stop()
+                ctrl.clearMediaItems()
+            }
+        }
+        controller = null
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture = null
+        runCatching {
+            context.stopService(Intent(context, PulsePlaybackService::class.java))
+        }
+
+        _uiState.update {
+            PlaybackUiState(
+                shuffleEnabled = it.shuffleEnabled,
+                repeatMode = it.repeatMode,
+                playbackSpeed = it.playbackSpeed,
+            )
+        }
+    }
+
     fun seekTo(positionMs: Long) {
         val ctrl = controller ?: return
         val maxDur = effectiveDurationMs(ctrl)
@@ -650,6 +697,20 @@ class PlaybackControllerManager(
 
     private fun syncFromPlayer() {
         val ctrl = controller ?: return
+
+        // Player closed/cleared: never resurrect a stale track.
+        if (ctrl.mediaItemCount == 0 && queueLock.isEmpty()) {
+            if (_uiState.value.currentTrack != null) {
+                _uiState.update {
+                    PlaybackUiState(
+                        shuffleEnabled = it.shuffleEnabled,
+                        repeatMode = it.repeatMode,
+                        playbackSpeed = it.playbackSpeed,
+                    )
+                }
+            }
+            return
+        }
 
         // Rebuild queue if Activity reconnected to a running background PulsePlaybackService
         if (queueLock.isEmpty() && ctrl.mediaItemCount > 0) {

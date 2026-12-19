@@ -13,7 +13,6 @@ import com.gifted.mediapulse.data.download.AudioDownloadManager
 import com.gifted.mediapulse.data.download.TikTokMediaDownloader
 import com.gifted.mediapulse.data.local.AppSettings
 import com.gifted.mediapulse.data.local.AppThemeMode
-import com.gifted.mediapulse.data.local.DeleteMediaResult
 import com.gifted.mediapulse.data.local.VideoProgressEntity
 import com.gifted.mediapulse.data.model.ActiveDownloadState
 import com.gifted.mediapulse.data.model.AudioTrack
@@ -86,10 +85,22 @@ data class VideoPlayerSession(
     val initialIndex: Int,
 )
 
-data class PendingSystemDelete(
-    val intentSender: IntentSender,
+data class PendingDeleteItem(
     val uri: String,
     val title: String,
+)
+
+/**
+ * A batch delete waiting on the system consent dialog. Counts of
+ * items already deleted / already failed ride along so the final
+ * message can report honest totals for the whole selection.
+ */
+data class PendingSystemDelete(
+    val intentSender: IntentSender,
+    val items: List<PendingDeleteItem>,
+    val alreadyDeleted: Int = 0,
+    val alreadyFailed: Int = 0,
+    val totalRequested: Int = items.size,
 )
 
 class MainViewModel(
@@ -202,33 +213,103 @@ class MainViewModel(
     }
 
     fun deleteDeviceAudio(track: AudioTrack) {
-        val targetUri = track.localFilePath?.takeIf { it.isNotBlank() } ?: track.sourceUrl
-        if (targetUri.isBlank()) {
-            _events.tryEmit("Could not locate this audio file on device.")
-            return
-        }
+        deleteLibrarySelection(audioTracks = listOf(track), videos = emptyList())
+    }
+
+    /**
+     * Delete a mixed selection: downloaded audio (app files),
+     * device audio and videos incl. downloaded videos
+     * (Movies/MediaPulse). Device items that need consent go into a
+     * single system request. Only verified deletions are counted as
+     * deleted; the library lists refresh automatically afterwards.
+     */
+    fun deleteLibrarySelection(audioTracks: List<AudioTrack>, videos: List<VideoItem>) {
+        if (audioTracks.isEmpty() && videos.isEmpty()) return
+        val total = audioTracks.size + videos.size
+
         val current = playbackState.value.currentTrack
-        if (current != null && (current.id == track.id || current.sourceUrl == targetUri)) {
+        if (current != null && audioTracks.any { it.id == current.id }) {
             playbackManager.pause()
         }
+        val session = _videoPlayerSession.value
+        if (session != null && videos.any { v -> session.playlist.any { it.uri == v.uri } }) {
+            _videoPlayerSession.value = null
+        }
+
         viewModelScope.launch {
-            when (val result = audioRepository.deleteDeviceMediaFile(targetUri)) {
-                is DeleteMediaResult.Deleted -> {
-                    reloadCurrentFolderIfOpen()
-                    _events.tryEmit("Deleted \"${track.title}\" from device")
-                }
-                is DeleteMediaResult.NeedsUserPermission -> {
-                    _pendingSystemDelete.value = PendingSystemDelete(
-                        intentSender = result.intentSender,
-                        uri = targetUri,
-                        title = track.title,
-                    )
-                }
-                is DeleteMediaResult.Failed -> {
-                    _events.tryEmit(result.message)
+            var deleted = 0
+            var failed = 0
+
+            // Downloaded audio: app-owned files, verified per track.
+            val deviceItems = mutableListOf<PendingDeleteItem>()
+            for (track in audioTracks) {
+                if (track.origin == TrackOrigin.DOWNLOADED) {
+                    if (downloadManager.deleteDownloadedTrack(track)) {
+                        deleted++
+                    } else {
+                        failed++
+                    }
+                } else {
+                    val uri = track.localFilePath?.takeIf { it.isNotBlank() }
+                        ?: track.sourceUrl
+                    if (uri.isBlank()) {
+                        failed++
+                    } else {
+                        deviceItems.add(PendingDeleteItem(uri = uri, title = track.title))
+                    }
                 }
             }
+            for (video in videos) {
+                if (video.uri.isBlank() || video.uri.startsWith("http")) {
+                    failed++
+                } else {
+                    deviceItems.add(PendingDeleteItem(uri = video.uri, title = video.title))
+                }
+            }
+
+            val distinctDeviceItems = deviceItems.distinctBy { it.uri }
+            if (distinctDeviceItems.isEmpty()) {
+                reloadCurrentFolderIfOpen()
+                audioRepository.refreshDeviceAudio()
+                emitDeleteSummary(deleted = deleted, failed = failed, total = total)
+                return@launch
+            }
+
+            val result = audioRepository.deleteDeviceMediaFiles(
+                distinctDeviceItems.map { it.uri },
+            )
+            deleted += result.deletedUris.size
+            failed += result.failed.size
+
+            val sender = result.intentSender
+            if (sender != null && result.pendingUris.isNotEmpty()) {
+                val byUri = distinctDeviceItems.associateBy { it.uri }
+                _pendingSystemDelete.value = PendingSystemDelete(
+                    intentSender = sender,
+                    items = result.pendingUris.mapNotNull { byUri[it] },
+                    alreadyDeleted = deleted,
+                    alreadyFailed = failed,
+                    totalRequested = total,
+                )
+                // Final summary is emitted once consent resolves.
+            } else {
+                reloadCurrentFolderIfOpen()
+                emitDeleteSummary(deleted = deleted, failed = failed, total = total)
+            }
         }
+    }
+
+    private fun emitDeleteSummary(deleted: Int, failed: Int, total: Int) {
+        val message = when {
+            total == 1 && deleted == 1 -> "Deleted 1 item"
+            deleted == total -> "Deleted $deleted items"
+            deleted > 0 && failed > 0 ->
+                "Deleted $deleted of $total items. $failed could not be deleted."
+            deleted > 0 -> "Deleted $deleted of $total items"
+            else -> "Could not delete ${if (total == 1) "this item" else "these $total items"}. " +
+                "They are still on your device."
+        }
+        _events.tryEmit(message)
     }
 
     // Video & Folder Operations
@@ -250,42 +331,44 @@ class MainViewModel(
     }
 
     fun deleteDeviceVideo(video: VideoItem) {
-        val activeSession = _videoPlayerSession.value
-        if (activeSession != null && activeSession.playlist.any { it.uri == video.uri }) {
-            _videoPlayerSession.value = null
-        }
-        viewModelScope.launch {
-            when (val result = audioRepository.deleteDeviceMediaFile(video.uri)) {
-                is DeleteMediaResult.Deleted -> {
-                    reloadCurrentFolderIfOpen()
-                    _events.tryEmit("Deleted \"${video.title}\" from device")
-                }
-                is DeleteMediaResult.NeedsUserPermission -> {
-                    _pendingSystemDelete.value = PendingSystemDelete(
-                        intentSender = result.intentSender,
-                        uri = video.uri,
-                        title = video.title,
-                    )
-                }
-                is DeleteMediaResult.Failed -> {
-                    _events.tryEmit(result.message)
-                }
-            }
-        }
+        deleteLibrarySelection(audioTracks = emptyList(), videos = listOf(video))
     }
 
     fun onSystemDeleteConfirmed() {
         val pending = _pendingSystemDelete.value ?: return
         _pendingSystemDelete.value = null
         viewModelScope.launch {
-            audioRepository.cleanupDeletedDeviceUri(pending.uri)
+            // The dialog said OK, but only count items verified gone.
+            val verified = audioRepository.verifyAndCleanupDeleted(
+                pending.items.map { it.uri },
+            )
             reloadCurrentFolderIfOpen()
-            _events.tryEmit("Deleted \"${pending.title}\" from device")
+            val deleted = pending.alreadyDeleted + verified.size
+            val failed = pending.alreadyFailed + (pending.items.size - verified.size)
+            emitDeleteSummary(
+                deleted = deleted,
+                failed = failed,
+                total = pending.totalRequested,
+            )
         }
     }
 
     fun onSystemDeleteCancelled() {
+        val pending = _pendingSystemDelete.value ?: return
         _pendingSystemDelete.value = null
+        viewModelScope.launch {
+            audioRepository.refreshDeviceAudio()
+            reloadCurrentFolderIfOpen()
+            val kept = pending.items.size
+            val message = buildString {
+                append("Delete cancelled. ")
+                if (pending.alreadyDeleted > 0) {
+                    append("${pending.alreadyDeleted} item${if (pending.alreadyDeleted > 1) "s" else ""} already deleted. ")
+                }
+                append("$kept item${if (kept > 1) "s" else ""} kept on your device.")
+            }
+            _events.tryEmit(message)
+        }
     }
 
     private suspend fun reloadCurrentFolderIfOpen() {
@@ -792,6 +875,9 @@ class MainViewModel(
 
     fun pauseBackgroundAudio() = playbackManager.pause()
 
+    /** Mini-player X: stop playback and dismiss the player entirely. */
+    fun closePlayer() = playbackManager.stopAndClearPlayback()
+
     fun seekTo(positionMs: Long) = playbackManager.seekTo(positionMs)
 
     fun skipForward10s() = playbackManager.skipForward10s()
@@ -935,14 +1021,7 @@ class MainViewModel(
     fun dismissFailedDownload(trackId: String) = downloadManager.dismissFailedDownload(trackId)
 
     fun deleteDownload(track: AudioTrack) {
-        val current = playbackState.value.currentTrack
-        if (current != null && current.id == track.id) {
-            playbackManager.pause()
-        }
-        viewModelScope.launch {
-            downloadManager.deleteDownloadedTrack(track)
-            _events.tryEmit("Deleted \"${track.title}\" from downloads")
-        }
+        deleteLibrarySelection(audioTracks = listOf(track), videos = emptyList())
     }
 
     fun exportToMusic(track: AudioTrack) {

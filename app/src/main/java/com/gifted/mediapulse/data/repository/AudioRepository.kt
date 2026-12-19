@@ -3,6 +3,7 @@ package com.gifted.mediapulse.data.repository
 import android.net.Uri
 import com.gifted.mediapulse.data.local.AppSettings
 import com.gifted.mediapulse.data.local.AudioDao
+import com.gifted.mediapulse.data.local.BatchDeleteResult
 import com.gifted.mediapulse.data.local.DeleteMediaResult
 import com.gifted.mediapulse.data.local.DeviceAudioScanner
 import com.gifted.mediapulse.data.local.DeviceMediaManager
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 
 class AudioRepository(
     private val apiClient: McowAudioApiClient,
@@ -55,6 +57,13 @@ class AudioRepository(
             }
         }
     }
+
+    /**
+     * URIs verified deleted this session. Scan snapshots are filtered
+     * against this so a just-deleted item can never reappear from a
+     * stale MediaStore scan; a fresh app start rescans from scratch.
+     */
+    private val _deletedUriTombstones = MutableStateFlow<Set<String>>(emptySet())
 
     private val _savedAppVideos = MutableStateFlow<List<VideoItem>>(emptyList())
     private val _mediaStoreVideos = MutableStateFlow<List<VideoItem>>(emptyList())
@@ -118,16 +127,20 @@ class AudioRepository(
         val granted = deviceAudioScanner.hasAudioPermission()
         _hasDevicePermission.value = granted
         if (granted) {
+            val tombstones = _deletedUriTombstones.value
             _mediaStoreTracks.value = deviceAudioScanner.scanMediaStoreAudio()
+                .filter { it.sourceUrl !in tombstones }
         }
         val videoGranted = deviceAudioScanner.hasVideoPermission()
         _hasVideoPermission.value = videoGranted
+        val tombstones = _deletedUriTombstones.value
         _mediaStoreVideos.value = if (videoGranted) {
-            deviceAudioScanner.scanMediaStoreVideos()
+            deviceAudioScanner.scanMediaStoreVideos().filter { it.uri !in tombstones }
         } else {
             emptyList()
         }
         _savedAppVideos.value = deviceMediaManager.scanOwnAppSavedVideos()
+            .filter { it.uri !in tombstones }
     }
 
     suspend fun importDeviceAudioUris(uris: List<Uri>): Int {
@@ -153,15 +166,63 @@ class AudioRepository(
     suspend fun deleteDeviceMediaFile(uriString: String): DeleteMediaResult {
         val result = deviceMediaManager.deleteMediaUri(uriString)
         if (result is DeleteMediaResult.Deleted) {
-            cleanupDeletedDeviceUri(uriString)
+            cleanupDeletedDeviceUris(listOf(uriString))
         }
         return result
     }
 
+    /**
+     * Batch device delete with verification. Items deleted outright
+     * are cleaned from the DB and the in-memory library lists at
+     * once, then the device scan is refreshed automatically (no
+     * manual rescan). Items in [BatchDeleteResult.pendingUris] still
+     * need the system consent request.
+     */
+    suspend fun deleteDeviceMediaFiles(uriStrings: List<String>): BatchDeleteResult {
+        val result = deviceMediaManager.deleteMediaUris(uriStrings)
+        if (result.deletedUris.isNotEmpty()) {
+            cleanupDeletedDeviceUris(result.deletedUris)
+        }
+        return result
+    }
+
+    suspend fun isMediaGone(uriString: String): Boolean =
+        deviceMediaManager.isMediaGone(uriString)
+
+    /**
+     * After the system consent dialog returns OK: verify each URI is
+     * actually gone, clean up only the verified ones, refresh the
+     * library lists, and return the verified set. Anything still
+     * present is reported back as not deleted by the caller.
+     */
+    suspend fun verifyAndCleanupDeleted(uriStrings: List<String>): Set<String> {
+        val verified = uriStrings.filter { deviceMediaManager.isMediaGone(it) }.toSet()
+        if (verified.isNotEmpty()) {
+            cleanupDeletedDeviceUris(verified)
+        } else {
+            refreshDeviceAudio()
+        }
+        return verified
+    }
+
     suspend fun cleanupDeletedDeviceUri(uriString: String) {
-        audioDao.deleteImportedAudioByUri(uriString)
-        audioDao.deleteImportedVideoByUri(uriString)
-        audioDao.deleteVideoProgress(uriString)
+        cleanupDeletedDeviceUris(listOf(uriString))
+    }
+
+    suspend fun cleanupDeletedDeviceUris(uriStrings: Collection<String>) {
+        if (uriStrings.isEmpty()) return
+        val uris = uriStrings.toSet()
+        _deletedUriTombstones.update { it + uris }
+        // Remove from the visible library lists immediately, before
+        // the automatic rescan below completes.
+        _mediaStoreTracks.update { list -> list.filter { it.sourceUrl !in uris } }
+        _mediaStoreVideos.update { list -> list.filter { it.uri !in uris } }
+        _savedAppVideos.update { list -> list.filter { it.uri !in uris } }
+        for (uri in uris) {
+            audioDao.deleteImportedAudioByUri(uri)
+            audioDao.deleteImportedVideoByUri(uri)
+            audioDao.deleteVideoProgress(uri)
+        }
         refreshDeviceAudio()
     }
 

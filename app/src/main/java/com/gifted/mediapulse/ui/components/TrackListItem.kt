@@ -1,7 +1,8 @@
 package com.gifted.mediapulse.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -48,6 +50,7 @@ import com.gifted.mediapulse.data.model.AudioTrack
 import com.gifted.mediapulse.data.model.DownloadStatus
 import com.gifted.mediapulse.data.model.TrackOrigin
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TrackListItem(
     track: AudioTrack,
@@ -65,19 +68,24 @@ fun TrackListItem(
     onShareClick: (() -> Unit)? = null,
     onRemoveDeviceImportClick: (() -> Unit)? = null,
     onDeleteDeviceFileClick: (() -> Unit)? = null,
+    /** Multi-select (Library): highlight + checkbox, tap toggles. */
+    isSelected: Boolean = false,
+    selectionMode: Boolean = false,
+    onToggleSelect: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
-    val containerColor = if (isCurrentTrack) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
-    } else {
-        MaterialTheme.colorScheme.surface
+    val containerColor = when {
+        isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        isCurrentTrack -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+        else -> MaterialTheme.colorScheme.surface
     }
-    val borderStroke = if (isCurrentTrack) {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
-    } else {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+    val borderStroke = when {
+        isSelected -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+        isCurrentTrack -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
+        else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
     }
 
     Surface(
@@ -91,7 +99,16 @@ fun TrackListItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onPlayClick)
+                .combinedClickable(
+                    onClick = {
+                        if (selectionMode && onToggleSelect != null) {
+                            onToggleSelect()
+                        } else {
+                            onPlayClick()
+                        }
+                    },
+                    onLongClick = onLongClick,
+                )
                 .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -173,6 +190,14 @@ fun TrackListItem(
             }
 
             when {
+                selectionMode -> {
+                    Checkbox(
+                        checked = isSelected,
+                        onCheckedChange = { onToggleSelect?.invoke() },
+                        modifier = Modifier.testTag("track_select_${track.id}"),
+                    )
+                }
+
                 track.origin == TrackOrigin.DEVICE -> {
                     IconButton(
                         onClick = onPlayClick,
@@ -249,7 +274,7 @@ fun TrackListItem(
                 }
             }
 
-            Box {
+            if (!selectionMode) Box {
                 IconButton(
                     onClick = { menuExpanded = true },
                     modifier = Modifier.testTag("track_menu_${track.id}"),

@@ -29,6 +29,22 @@ sealed interface DeleteMediaResult {
     data class Failed(val message: String) : DeleteMediaResult
 }
 
+/**
+ * Outcome of a batch delete. [deletedUris] are verified gone (file
+ * absent / MediaStore query empty). [pendingUris] still exist and need
+ * the single system consent request in [intentSender] (Android 11+).
+ * [failed] maps URI -> reason for items that could not be deleted and
+ * cannot be consented (e.g. a picked file whose provider grants no
+ * write access and that cannot be resolved to a MediaStore entry).
+ * Nothing is ever reported deleted without verification.
+ */
+data class BatchDeleteResult(
+    val deletedUris: Set<String> = emptySet(),
+    val pendingUris: List<String> = emptyList(),
+    val intentSender: IntentSender? = null,
+    val failed: Map<String, String> = emptyMap(),
+)
+
 class DeviceMediaManager(private val context: Context) {
 
     private val thumbCache = object : LruCache<String, Bitmap>(32) {}
@@ -313,54 +329,270 @@ class DeviceMediaManager(private val context: Context) {
         }
     }
 
-    suspend fun deleteMediaUri(uriString: String): DeleteMediaResult = withContext(Dispatchers.IO) {
-        if (uriString.isBlank()) return@withContext DeleteMediaResult.Failed("Invalid file location.")
+    /**
+     * True only when the item is verifiably gone: the file no longer
+     * exists, or querying the content URI returns no row. Unknown /
+     * inaccessible states count as NOT gone, so callers never report a
+     * false success.
+     */
+    suspend fun isMediaGone(uriString: String): Boolean = withContext(Dispatchers.IO) {
+        isMediaGoneBlocking(uriString)
+    }
 
+    internal fun isMediaGoneBlocking(uriString: String): Boolean {
+        if (uriString.isBlank()) return false
         if (uriString.startsWith("/") || uriString.startsWith("file://")) {
-            val path = if (uriString.startsWith("file://")) Uri.parse(uriString).path else uriString
-            val file = path?.let { File(it) }
-            if (file == null || !file.exists()) return@withContext DeleteMediaResult.Deleted
-            return@withContext if (file.delete()) {
-                DeleteMediaResult.Deleted
+            val path = if (uriString.startsWith("file://")) {
+                runCatching { Uri.parse(uriString).path }.getOrNull()
             } else {
-                DeleteMediaResult.Failed("Could not delete this file from device storage.")
+                uriString
             }
+            val file = path?.let { File(it) } ?: return false
+            return !file.exists()
         }
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return false
+        return try {
+            context.contentResolver.query(uri, arrayOf("_id"), null, null, null)?.use { cursor ->
+                !cursor.moveToFirst()
+            } ?: true
+        } catch (_: FileNotFoundException) {
+            true
+        } catch (_: IllegalArgumentException) {
+            // Unknown URI shape: only call it gone if the provider also
+            // cannot open it. A SecurityException means it exists but
+            // is not ours to read, i.e. not gone.
+            try {
+                context.contentResolver.openFileDescriptor(uri, "r")?.use { false } ?: true
+            } catch (_: FileNotFoundException) {
+                true
+            } catch (_: Exception) {
+                false
+            }
+        } catch (_: SecurityException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
 
-        val uri = runCatching { Uri.parse(uriString) }.getOrNull()
-            ?: return@withContext DeleteMediaResult.Failed("Invalid file URI.")
-
-        if (DocumentsContract.isDocumentUri(context, uri)) {
-            val docResult = runCatching {
-                DocumentsContract.deleteDocument(context.contentResolver, uri)
-            }
-            if (docResult.getOrNull() == true) {
-                return@withContext DeleteMediaResult.Deleted
-            }
-            val err = docResult.exceptionOrNull()
-            if (err is FileNotFoundException) {
-                return@withContext DeleteMediaResult.Deleted
-            }
-            // Some picker URIs are backed by MediaStore DocumentsProvider ("com.android.providers.media.documents")
-            if (uri.authority == "com.android.providers.media.documents") {
-                resolveMediaStoreUriFromDocument(uri)?.let { mediaUri ->
-                    return@withContext deleteMediaStoreUri(mediaUri)
-                }
-            }
-            if (err is SecurityException) {
-                return@withContext DeleteMediaResult.Failed(
-                    "Write access was not granted for this file or folder. Re-open it from Folders or delete via your Files app.",
-                )
-            }
-            return@withContext DeleteMediaResult.Failed(
-                "This file provider does not allow deleting directly from apps.",
+    suspend fun deleteMediaUri(uriString: String): DeleteMediaResult {
+        val batch = deleteMediaUris(listOf(uriString))
+        return when {
+            uriString in batch.deletedUris -> DeleteMediaResult.Deleted
+            batch.intentSender != null ->
+                DeleteMediaResult.NeedsUserPermission(batch.intentSender)
+            else -> DeleteMediaResult.Failed(
+                batch.failed[uriString] ?: "Could not delete this file from device storage.",
             )
         }
+    }
 
-        deleteMediaStoreUri(uri)
+    /**
+     * Delete many items, verifying each one. App-owned MediaStore
+     * entries (downloaded videos in Movies/MediaPulse, exported audio
+     * in Music/MediaPulse) and plain files delete directly. Other
+     * apps' MediaStore entries are collected into ONE
+     * MediaStore.createDeleteRequest consent (Android 11+) instead of
+     * prompting per file.
+     */
+    suspend fun deleteMediaUris(uriStrings: List<String>): BatchDeleteResult =
+        withContext(Dispatchers.IO) {
+            val deleted = LinkedHashSet<String>()
+            val failed = LinkedHashMap<String, String>()
+            // Original URI string -> MediaStore URI needing consent.
+            val consentTargets = LinkedHashMap<String, Uri>()
+            var recoverableSender: IntentSender? = null
+
+            for (uriString in uriStrings.distinct()) {
+                if (uriString.isBlank()) {
+                    failed[uriString] = "Invalid file location."
+                    continue
+                }
+                if (isMediaGoneBlocking(uriString)) {
+                    deleted.add(uriString)
+                    continue
+                }
+
+                if (uriString.startsWith("/") || uriString.startsWith("file://")) {
+                    val path = if (uriString.startsWith("file://")) {
+                        runCatching { Uri.parse(uriString).path }.getOrNull()
+                    } else {
+                        uriString
+                    }
+                    val file = path?.let { File(it) }
+                    if (file == null) {
+                        failed[uriString] = "Invalid file location."
+                    } else {
+                        runCatching { file.delete() }
+                        if (!file.exists()) {
+                            deleted.add(uriString)
+                        } else {
+                            // A real path under shared storage may still
+                            // be deletable via its MediaStore entry.
+                            val mediaUri = resolveMediaStoreUriFromPath(file.absolutePath)
+                            if (mediaUri != null) {
+                                consentTargets[uriString] = mediaUri
+                            } else {
+                                failed[uriString] =
+                                    "Could not delete this file from device storage."
+                            }
+                        }
+                    }
+                    continue
+                }
+
+                val uri = runCatching { Uri.parse(uriString) }.getOrNull()
+                if (uri == null) {
+                    failed[uriString] = "Invalid file URI."
+                    continue
+                }
+
+                if (DocumentsContract.isDocumentUri(context, uri)) {
+                    val docResult = runCatching {
+                        DocumentsContract.deleteDocument(context.contentResolver, uri)
+                    }
+                    if (docResult.getOrNull() == true && isMediaGoneBlocking(uriString)) {
+                        deleted.add(uriString)
+                        continue
+                    }
+                    if (isMediaGoneBlocking(uriString)) {
+                        deleted.add(uriString)
+                        continue
+                    }
+                    // Picked files often grant read-only access, so
+                    // deleteDocument fails even though the file is a
+                    // normal MediaStore item. Resolve it and let the
+                    // system consent flow delete it.
+                    val mediaUri = resolveMediaStoreUriFromDocument(uri)
+                        ?: resolveMediaStoreUriFromExternalStorageDocument(uri)
+                    if (mediaUri != null) {
+                        when (val direct = tryDirectMediaStoreDelete(mediaUri)) {
+                            DirectDelete.DELETED -> deleted.add(uriString)
+                            DirectDelete.NEEDS_CONSENT -> consentTargets[uriString] = mediaUri
+                            is DirectDelete.Recoverable -> {
+                                if (recoverableSender == null) {
+                                    recoverableSender = direct.intentSender
+                                }
+                                consentTargets[uriString] = mediaUri
+                            }
+                            DirectDelete.FAILED -> consentTargets[uriString] = mediaUri
+                        }
+                    } else {
+                        failed[uriString] =
+                            "Write access was not granted for this file. " +
+                            "Re-open its folder from Library > Folder, or delete it in your Files app."
+                    }
+                    continue
+                }
+
+                // Plain MediaStore (or other content) URI.
+                when (val direct = tryDirectMediaStoreDelete(uri)) {
+                    DirectDelete.DELETED -> deleted.add(uriString)
+                    DirectDelete.NEEDS_CONSENT -> consentTargets[uriString] = uri
+                    is DirectDelete.Recoverable -> {
+                        if (recoverableSender == null) recoverableSender = direct.intentSender
+                        consentTargets[uriString] = uri
+                    }
+                    DirectDelete.FAILED -> {
+                        if (isMediaGoneBlocking(uriString)) {
+                            deleted.add(uriString)
+                        } else {
+                            consentTargets[uriString] = uri
+                        }
+                    }
+                }
+            }
+
+            if (consentTargets.isEmpty()) {
+                return@withContext BatchDeleteResult(deletedUris = deleted, failed = failed)
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                // Drop targets that vanished in the meantime; asking
+                // consent for a missing URI makes createDeleteRequest
+                // throw, which used to be misreported as "Deleted".
+                val stillThere = consentTargets.filter { (original, _) ->
+                    !isMediaGoneBlocking(original)
+                }
+                stillThere.keys.let { keys ->
+                    consentTargets.keys.filter { it !in keys }.forEach { deleted.add(it) }
+                }
+                if (stillThere.isEmpty()) {
+                    return@withContext BatchDeleteResult(deletedUris = deleted, failed = failed)
+                }
+                val sender = runCatching {
+                    MediaStore.createDeleteRequest(
+                        context.contentResolver,
+                        stillThere.values.distinct(),
+                    ).intentSender
+                }.getOrNull()
+                if (sender != null) {
+                    return@withContext BatchDeleteResult(
+                        deletedUris = deleted,
+                        pendingUris = stillThere.keys.toList(),
+                        intentSender = sender,
+                        failed = failed,
+                    )
+                }
+                stillThere.keys.forEach {
+                    failed[it] = "System denied delete permission for this file."
+                }
+                return@withContext BatchDeleteResult(deletedUris = deleted, failed = failed)
+            }
+
+            // Android 10: a RecoverableSecurityException carries a
+            // single-item consent intent. Only usable for one item.
+            if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q &&
+                recoverableSender != null && consentTargets.size == 1
+            ) {
+                return@withContext BatchDeleteResult(
+                    deletedUris = deleted,
+                    pendingUris = consentTargets.keys.toList(),
+                    intentSender = recoverableSender,
+                    failed = failed,
+                )
+            }
+
+            consentTargets.keys.forEach {
+                failed[it] = "Deleting other apps' files needs Android 11 or newer. " +
+                    "Delete this file in your Files app."
+            }
+            BatchDeleteResult(deletedUris = deleted, failed = failed)
+        }
+
+    private sealed interface DirectDelete {
+        data object DELETED : DirectDelete
+        data object NEEDS_CONSENT : DirectDelete
+        data object FAILED : DirectDelete
+        data class Recoverable(val intentSender: IntentSender) : DirectDelete
+    }
+
+    /** Direct delete attempt; DELETED only when verified gone. */
+    private fun tryDirectMediaStoreDelete(uri: Uri): DirectDelete {
+        return try {
+            val rows = context.contentResolver.delete(uri, null, null)
+            when {
+                rows > 0 && isMediaGoneBlocking(uri.toString()) -> DirectDelete.DELETED
+                isMediaGoneBlocking(uri.toString()) -> DirectDelete.DELETED
+                else -> DirectDelete.NEEDS_CONSENT
+            }
+        } catch (rse: RecoverableSecurityException) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                DirectDelete.Recoverable(rse.userAction.actionIntent.intentSender)
+            } else {
+                DirectDelete.NEEDS_CONSENT
+            }
+        } catch (_: SecurityException) {
+            DirectDelete.NEEDS_CONSENT
+        } catch (_: IllegalArgumentException) {
+            if (isMediaGoneBlocking(uri.toString())) DirectDelete.DELETED else DirectDelete.FAILED
+        } catch (_: Exception) {
+            DirectDelete.FAILED
+        }
     }
 
     private fun resolveMediaStoreUriFromDocument(uri: Uri): Uri? {
+        if (uri.authority != "com.android.providers.media.documents") return null
         val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return null
         val parts = docId.split(":", limit = 2)
         if (parts.size != 2) return null
@@ -373,36 +605,57 @@ class DeviceMediaManager(private val context: Context) {
         return ContentUris.withAppendedId(base, id)
     }
 
-    private fun deleteMediaStoreUri(uri: Uri): DeleteMediaResult {
-        try {
-            val deletedRows = context.contentResolver.delete(uri, null, null)
-            if (deletedRows > 0) {
-                return DeleteMediaResult.Deleted
-            }
-        } catch (rse: RecoverableSecurityException) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                return DeleteMediaResult.NeedsUserPermission(rse.userAction.actionIntent.intentSender)
-            }
-        } catch (_: SecurityException) {
-            // Handled via MediaStore.createDeleteRequest on Android 11+
-        } catch (_: IllegalArgumentException) {
-            return DeleteMediaResult.Deleted
-        }
+    /**
+     * "primary:Music/song.mp3" (external-storage documents, e.g. files
+     * picked from the Files app) -> its MediaStore audio/video entry,
+     * matched by relative path + display name.
+     */
+    private fun resolveMediaStoreUriFromExternalStorageDocument(uri: Uri): Uri? {
+        if (uri.authority != "com.android.externalstorage.documents") return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return null
+        val path = docId.substringAfter(':', "")
+        if (path.isBlank() || !path.contains('/')) return null
+        val dir = path.substringBeforeLast('/') + "/"
+        val name = path.substringAfterLast('/')
+        if (name.isBlank()) return null
+        return queryMediaStoreByPath(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, dir, name)
+            ?: queryMediaStoreByPath(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, dir, name)
+    }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            return try {
-                val pendingIntent = MediaStore.createDeleteRequest(context.contentResolver, listOf(uri))
-                DeleteMediaResult.NeedsUserPermission(pendingIntent.intentSender)
-            } catch (_: IllegalArgumentException) {
-                DeleteMediaResult.Deleted
-            } catch (_: SecurityException) {
-                DeleteMediaResult.Failed("System denied delete permission for this file.")
-            } catch (_: Exception) {
-                DeleteMediaResult.Failed("Could not request delete permission for this file.")
-            }
-        }
+    private fun resolveMediaStoreUriFromPath(absolutePath: String): Uri? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val markers = listOf(
+            "/storage/emulated/0/",
+            "/sdcard/",
+        )
+        val relative = markers.firstNotNullOfOrNull { marker ->
+            absolutePath.substringAfter(marker, "").takeIf { it.isNotBlank() && it != absolutePath }
+        } ?: return null
+        if (!relative.contains('/')) return null
+        val dir = relative.substringBeforeLast('/') + "/"
+        val name = relative.substringAfterLast('/')
+        return queryMediaStoreByPath(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, dir, name)
+            ?: queryMediaStoreByPath(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, dir, name)
+    }
 
-        return DeleteMediaResult.Failed("External storage delete permission is required on this Android version.")
+    private fun queryMediaStoreByPath(collection: Uri, relativeDir: String, name: String): Uri? {
+        return runCatching {
+            context.contentResolver.query(
+                collection,
+                arrayOf(MediaStore.MediaColumns._ID),
+                "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND " +
+                    "${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
+                arrayOf(relativeDir, name),
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    ContentUris.withAppendedId(collection, cursor.getLong(0))
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
     }
 
     private fun takeReadPermission(uri: Uri) {

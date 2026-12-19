@@ -25,7 +25,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AddCircleOutline
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -40,6 +42,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -166,6 +169,7 @@ fun LibraryScreen(
     onDeleteDownload: (AudioTrack) -> Unit,
     onDeleteDeviceAudio: (AudioTrack) -> Unit,
     onDeleteDeviceVideo: (VideoItem) -> Unit,
+    onDeleteLibrarySelection: (List<AudioTrack>, List<VideoItem>) -> Unit = { _, _ -> },
     onExportMusic: (AudioTrack) -> Unit,
     onShareTrack: (AudioTrack) -> Unit,
     onPlayNext: (AudioTrack) -> Unit,
@@ -179,6 +183,43 @@ fun LibraryScreen(
     var pendingDelete by remember { mutableStateOf<PendingLibraryDelete?>(null) }
     var selectedAudioFolderGroup by remember { mutableStateOf<String?>(null) }
     var selectedVideoFolderGroup by remember { mutableStateOf<String?>(null) }
+
+    // Multi-select delete: long-press an item to start, tap to toggle.
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedAudio by remember { mutableStateOf<Map<String, AudioTrack>>(emptyMap()) }
+    var selectedVideos by remember { mutableStateOf<Map<String, VideoItem>>(emptyMap()) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    val selectedCount = selectedAudio.size + selectedVideos.size
+
+    fun clearSelection() {
+        selectionMode = false
+        selectedAudio = emptyMap()
+        selectedVideos = emptyMap()
+        showBatchDeleteConfirm = false
+    }
+    fun toggleSelectTrack(track: AudioTrack) {
+        val key = libraryAudioSelectionKey(track)
+        selectedAudio = if (key in selectedAudio) {
+            selectedAudio - key
+        } else {
+            selectedAudio + (key to track)
+        }
+    }
+    fun toggleSelectVideo(video: VideoItem) {
+        selectedVideos = if (video.uri in selectedVideos) {
+            selectedVideos - video.uri
+        } else {
+            selectedVideos + (video.uri to video)
+        }
+    }
+    fun startSelectionWithTrack(track: AudioTrack) {
+        selectionMode = true
+        selectedAudio = selectedAudio + (libraryAudioSelectionKey(track) to track)
+    }
+    fun startSelectionWithVideo(video: VideoItem) {
+        selectionMode = true
+        selectedVideos = selectedVideos + (video.uri to video)
+    }
 
     // Opening a picked folder lands on the Folder sub-tab of whichever
     // primary tab (Audio/Video) the user is currently on.
@@ -327,6 +368,34 @@ fun LibraryScreen(
         }
     }
 
+    // Items visible right now, for Select all in selection mode.
+    val visibleAudioForSelectAll: List<AudioTrack> = when {
+        folderBrowserState.activeFolder != null ->
+            folderBrowserState.entries.filterIsInstance<FolderEntry.AudioFile>()
+                .map { it.track }
+                .filter {
+                    filterQuery.isBlank() ||
+                        it.title.lowercase().contains(filterQuery.trim().lowercase())
+                }
+        selectedTab == LibraryFilterTab.FOLDER && selectedAudioFolderGroup != null ->
+            audioGroupTracks
+        selectedMediaTab == LibraryMediaTab.AUDIO -> filteredTracks
+        else -> emptyList()
+    }
+    val visibleVideosForSelectAll: List<VideoItem> = when {
+        folderBrowserState.activeFolder != null ->
+            folderBrowserState.entries.filterIsInstance<FolderEntry.VideoFile>()
+                .map { it.video }
+                .filter {
+                    filterQuery.isBlank() ||
+                        it.title.lowercase().contains(filterQuery.trim().lowercase())
+                }
+        selectedTab == LibraryFilterTab.FOLDER && selectedVideoFolderGroup != null ->
+            videoGroupVideos
+        selectedMediaTab == LibraryMediaTab.VIDEO -> filteredVideos
+        else -> emptyList()
+    }
+
     val audioFolderCount = deviceFolders.size + audioFolderGroups.size
     val videoFolderCount = deviceFolders.size + videoFolderGroups.size
 
@@ -380,6 +449,7 @@ fun LibraryScreen(
                             filterQuery = ""
                             selectedAudioFolderGroup = null
                             selectedVideoFolderGroup = null
+                            clearSelection()
                         },
                         label = { Text("Audio (${allCombinedTracks.size})") },
                         leadingIcon = {
@@ -405,6 +475,7 @@ fun LibraryScreen(
                             filterQuery = ""
                             selectedAudioFolderGroup = null
                             selectedVideoFolderGroup = null
+                            clearSelection()
                         },
                         label = { Text("Video (${allVideos.size})") },
                         leadingIcon = {
@@ -444,6 +515,7 @@ fun LibraryScreen(
                             selectedTab = LibraryFilterTab.ALL
                             selectedAudioFolderGroup = null
                             selectedVideoFolderGroup = null
+                            clearSelection()
                         },
                     )
                     LibrarySubTabChip(
@@ -454,6 +526,7 @@ fun LibraryScreen(
                             selectedTab = LibraryFilterTab.DOWNLOADED
                             selectedAudioFolderGroup = null
                             selectedVideoFolderGroup = null
+                            clearSelection()
                         },
                     )
                     LibrarySubTabChip(
@@ -464,13 +537,17 @@ fun LibraryScreen(
                             selectedTab = LibraryFilterTab.DEVICE
                             selectedAudioFolderGroup = null
                             selectedVideoFolderGroup = null
+                            clearSelection()
                         },
                     )
                     LibrarySubTabChip(
                         label = "Folder (${if (isAudio) audioFolderCount else videoFolderCount})",
                         selected = selectedTab == LibraryFilterTab.FOLDER,
                         testTag = "library_tab_folder",
-                        onClick = { selectedTab = LibraryFilterTab.FOLDER },
+                        onClick = {
+                            selectedTab = LibraryFilterTab.FOLDER
+                            clearSelection()
+                        },
                     )
                 }
             }
@@ -531,6 +608,10 @@ fun LibraryScreen(
                             onDeleteDeviceRequest = { track ->
                                 pendingDelete = PendingLibraryDelete.DeviceAudio(track)
                             },
+                            selectionMode = selectionMode,
+                            selectedAudioKeys = selectedAudio.keys,
+                            onToggleSelectTrack = { toggleSelectTrack(it) },
+                            onLongPressTrack = { startSelectionWithTrack(it) },
                         )
                     }
                 } else {
@@ -557,6 +638,10 @@ fun LibraryScreen(
                             pendingDelete = PendingLibraryDelete.DeviceVideo(video)
                         },
                         onLoadThumbnail = onLoadVideoThumbnail,
+                        selectionMode = selectionMode,
+                        selectedVideoUris = selectedVideos.keys,
+                        onToggleSelectVideo = { toggleSelectVideo(it) },
+                        onLongPressVideo = { startSelectionWithVideo(it) },
                         showActions = false,
                         emptyTitle = "No Matching Videos",
                         emptyText = "No videos in this folder match your filter. Clear the filter to see everything in the folder.",
@@ -603,6 +688,13 @@ fun LibraryScreen(
                     mediaLabel = if (isAudio) "audio" else "video",
                     filterQuery = filterQuery,
                     onFilterQueryChanged = { filterQuery = it },
+                    selectionMode = selectionMode,
+                    selectedAudioKeys = selectedAudio.keys,
+                    selectedVideoUris = selectedVideos.keys,
+                    onToggleSelectTrack = { toggleSelectTrack(it) },
+                    onLongPressTrack = { startSelectionWithTrack(it) },
+                    onToggleSelectVideo = { toggleSelectVideo(it) },
+                    onLongPressVideo = { startSelectionWithVideo(it) },
                 )
             } else if (selectedMediaTab == LibraryMediaTab.VIDEO) {
                 videoLibraryTabItems(
@@ -619,6 +711,10 @@ fun LibraryScreen(
                         pendingDelete = PendingLibraryDelete.DeviceVideo(video)
                     },
                     onLoadThumbnail = onLoadVideoThumbnail,
+                    selectionMode = selectionMode,
+                    selectedVideoUris = selectedVideos.keys,
+                    onToggleSelectVideo = { toggleSelectVideo(it) },
+                    onLongPressVideo = { startSelectionWithVideo(it) },
                     showActions = selectedTab != LibraryFilterTab.DOWNLOADED,
                     emptyTitle = when {
                         filterQuery.isNotBlank() -> "No Matching Videos"
@@ -865,10 +961,133 @@ fun LibraryScreen(
                     onDeleteDeviceRequest = { track ->
                         pendingDelete = PendingLibraryDelete.DeviceAudio(track)
                     },
+                    selectionMode = selectionMode,
+                    selectedAudioKeys = selectedAudio.keys,
+                    onToggleSelectTrack = { toggleSelectTrack(it) },
+                    onLongPressTrack = { startSelectionWithTrack(it) },
                 )
             }
             }
         }
+    }
+
+
+    if (selectionMode) {
+        BackHandler { clearSelection() }
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 720.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .testTag("library_selection_bar"),
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+            shadowElevation = 6.dp,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(
+                    onClick = { clearSelection() },
+                    modifier = Modifier.testTag("library_selection_close"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Exit selection",
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "$selectedCount selected",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = {
+                        selectedAudio = selectedAudio +
+                            visibleAudioForSelectAll.associateBy { libraryAudioSelectionKey(it) }
+                        selectedVideos = selectedVideos +
+                            visibleVideosForSelectAll.associateBy { it.uri }
+                    },
+                    modifier = Modifier.testTag("library_selection_select_all"),
+                ) {
+                    Text("Select all")
+                }
+                Button(
+                    onClick = { if (selectedCount > 0) showBatchDeleteConfirm = true },
+                    enabled = selectedCount > 0,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.testTag("library_selection_delete"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Delete")
+                }
+            }
+        }
+        }
+    }
+
+    if (showBatchDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteConfirm = false },
+            title = { Text("Delete $selectedCount item${if (selectedCount > 1) "s" else ""}?") },
+            text = {
+                Text(
+                    "The selected ${selectedAudio.size} audio and ${selectedVideos.size} video " +
+                        "item(s) will be permanently deleted from this device. " +
+                        "Downloaded items are removed from MediaPulse downloads. " +
+                        "This cannot be undone.",
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val audio = selectedAudio.values.toList()
+                        val videos = selectedVideos.values.toList()
+                        clearSelection()
+                        onDeleteLibrarySelection(audio, videos)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.testTag("confirm_batch_delete_button"),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showBatchDeleteConfirm = false },
+                    modifier = Modifier.testTag("cancel_batch_delete_button"),
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 
     val confirmTarget = pendingDelete
@@ -1081,6 +1300,10 @@ private fun LazyListScope.audioLibraryTrackItems(
     onRemoveImportedDeviceTrack: (AudioTrack) -> Unit,
     onDeleteDownloadRequest: (AudioTrack) -> Unit,
     onDeleteDeviceRequest: (AudioTrack) -> Unit,
+    selectionMode: Boolean = false,
+    selectedAudioKeys: Set<String> = emptySet(),
+    onToggleSelectTrack: (AudioTrack) -> Unit = {},
+    onLongPressTrack: (AudioTrack) -> Unit = {},
 ) {
     items(tracks, key = { "${it.origin}_${it.id}" }) { track ->
         val isCurrent = playbackState.currentTrack?.id == track.id
@@ -1111,6 +1334,10 @@ private fun LazyListScope.audioLibraryTrackItems(
             onDeleteDeviceFileClick = if (track.origin == TrackOrigin.DEVICE) ({
                 onDeleteDeviceRequest(track)
             }) else null,
+            isSelected = libraryAudioSelectionKey(track) in selectedAudioKeys,
+            selectionMode = selectionMode,
+            onToggleSelect = { onToggleSelectTrack(track) },
+            onLongClick = { onLongPressTrack(track) },
         )
     }
 }

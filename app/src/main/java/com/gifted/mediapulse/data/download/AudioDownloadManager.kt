@@ -130,12 +130,55 @@ class AudioDownloadManager(
         notificationHelper.cancelNotification(trackId)
     }
 
-    suspend fun deleteDownloadedTrack(track: AudioTrack) = withContext(Dispatchers.IO) {
-        track.localFilePath?.let { path ->
-            val file = File(path)
-            if (file.exists()) file.delete()
+    /**
+     * Delete a downloaded audio track and verify it is gone. Both
+     * the path on the in-memory track and the path stored in the DB
+     * are removed (they can differ after re-downloads), plus any
+     * leftover .part file. The DB row is removed only once the file
+     * is verified absent; returns false (keeping the row, so the
+     * track stays visible) when the file could not be deleted.
+     */
+    suspend fun deleteDownloadedTrack(track: AudioTrack): Boolean = withContext(Dispatchers.IO) {
+        val storedPath = runCatching {
+            audioDao.getDownloadedTrackById(track.id)?.localFilePath
+        }.getOrNull()
+        val locations = listOfNotNull(track.localFilePath, storedPath)
+            .filter { it.isNotBlank() }
+            .distinct()
+
+        var allGone = true
+        for (location in locations) {
+            if (location.startsWith("content://")) {
+                val uri = runCatching { Uri.parse(location) }.getOrNull()
+                if (uri != null) {
+                    runCatching { context.contentResolver.delete(uri, null, null) }
+                    val stillThere = runCatching {
+                        context.contentResolver.query(uri, arrayOf("_id"), null, null, null)
+                            ?.use { it.moveToFirst() } ?: false
+                    }.getOrDefault(false)
+                    if (stillThere) allGone = false
+                }
+                continue
+            }
+            val file = if (location.startsWith("file://")) {
+                runCatching { Uri.parse(location).path }.getOrNull()?.let { File(it) }
+            } else {
+                File(location)
+            }
+            if (file == null) continue
+            if (file.exists()) runCatching { file.delete() }
+            // Leftover partial download for the same track.
+            val part = File(file.parentFile, file.name + ".part")
+            if (part.exists()) runCatching { part.delete() }
+            val namedPart = File(audioDir, "${sanitizeFileName(track.id)}.part")
+            if (namedPart.exists()) runCatching { namedPart.delete() }
+            if (file.exists()) allGone = false
         }
-        audioDao.deleteDownloadedTrack(track.id)
+
+        if (allGone) {
+            audioDao.deleteDownloadedTrack(track.id)
+        }
+        allGone
     }
 
     suspend fun exportToMusicFolder(track: AudioTrack): Result<String> = withContext(Dispatchers.IO) {

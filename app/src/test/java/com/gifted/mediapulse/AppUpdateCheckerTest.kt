@@ -30,8 +30,8 @@ class AppUpdateCheckerTest {
                 "Improved TikTok carousel downloads",
                 "Faster stream buffer recovery"
               ],
-              "apkUrl": "https://github.com/mauricegift/mediapulse/releases/download/v1.1.0/app-release.apk",
-              "releaseNotesUrl": "https://github.com/mauricegift/mediapulse/releases/tag/v1.1.0"
+              "apkUrl": "https://github.com/mauricegift/media-pulse/releases/download/v1.1.0/app-release.apk",
+              "releaseNotesUrl": "https://github.com/mauricegift/media-pulse/releases/tag/v1.1.0"
             }
         """.trimIndent()
 
@@ -42,7 +42,7 @@ class AppUpdateCheckerTest {
         assertFalse(parsed.isMandatory)
         assertEquals(2, parsed.changelog.size)
         assertEquals(
-            "https://github.com/mauricegift/mediapulse/releases/download/v1.1.0/app-release.apk",
+            "https://github.com/mauricegift/media-pulse/releases/download/v1.1.0/app-release.apk",
             parsed.apkUrl,
         )
         assertEquals(UpdateSource.MANIFEST_JSON, parsed.source)
@@ -54,16 +54,16 @@ class AppUpdateCheckerTest {
             {
               "tag_name": "v1.2.0",
               "name": "MediaPulse 1.2.0",
-              "html_url": "https://github.com/mauricegift/mediapulse/releases/tag/v1.2.0",
+              "html_url": "https://github.com/mauricegift/media-pulse/releases/tag/v1.2.0",
               "body": "- Added batch slideshow downloader\n* Fixed player controls",
               "assets": [
                 {
                   "name": "checksums.txt",
-                  "browser_download_url": "https://github.com/mauricegift/mediapulse/releases/download/v1.2.0/checksums.txt"
+                  "browser_download_url": "https://github.com/mauricegift/media-pulse/releases/download/v1.2.0/checksums.txt"
                 },
                 {
                   "name": "MediaPulse-v1.2.0-release.apk",
-                  "browser_download_url": "https://github.com/mauricegift/mediapulse/releases/download/v1.2.0/MediaPulse-v1.2.0-release.apk"
+                  "browser_download_url": "https://github.com/mauricegift/media-pulse/releases/download/v1.2.0/MediaPulse-v1.2.0-release.apk"
                 }
               ]
             }
@@ -73,7 +73,7 @@ class AppUpdateCheckerTest {
         assertEquals("1.2.0", parsed.versionName)
         assertEquals("v1.2.0", parsed.tagName)
         assertEquals(
-            "https://github.com/mauricegift/mediapulse/releases/download/v1.2.0/MediaPulse-v1.2.0-release.apk",
+            "https://github.com/mauricegift/media-pulse/releases/download/v1.2.0/MediaPulse-v1.2.0-release.apk",
             parsed.apkUrl,
         )
         assertEquals(
@@ -153,6 +153,23 @@ class AppUpdateCheckerTest {
         val all404Result = AppUpdateChecker(all404Client) { true }
             .checkForUpdates(currentVersionCode = 3, currentVersionName = "3.0")
         assertTrue(all404Result is UpdateCheckResult.UpToDate)
+    }
+
+    @Test
+    fun defaultUrls_pointAtMediaPulseRepo_and101IsNewerThan100() {
+        assertEquals(
+            "https://raw.githubusercontent.com/mauricegift/media-pulse/main/update.json",
+            AppUpdateChecker.DEFAULT_UPDATE_MANIFEST_URL,
+        )
+        assertEquals(
+            "https://api.github.com/repos/mauricegift/media-pulse/releases/latest",
+            AppUpdateChecker.DEFAULT_GITHUB_RELEASES_API_URL,
+        )
+        val v101 = AppUpdateChecker.parseUpdateJson(
+            """{"versionCode": 2, "versionName": "1.0.1", "tagName": "v1.0.1"}""",
+        )
+        assertTrue(AppUpdateChecker.isNewerUpdate(1, "1.0.0", v101))
+        assertFalse(AppUpdateChecker.isNewerUpdate(2, "1.0.1", v101))
     }
 
     private fun mockOkHttpClient(handler: (String) -> Pair<Int, String>): OkHttpClient {

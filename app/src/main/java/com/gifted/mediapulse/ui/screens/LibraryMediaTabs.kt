@@ -5,7 +5,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +36,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -89,6 +92,10 @@ internal fun LazyListScope.videoLibraryTabItems(
     showActions: Boolean = true,
     emptyTitle: String? = null,
     emptyText: String? = null,
+    selectionMode: Boolean = false,
+    selectedVideoUris: Set<String> = emptySet(),
+    onToggleSelectVideo: (VideoItem) -> Unit = {},
+    onLongPressVideo: (VideoItem) -> Unit = {},
 ) {
     if (showActions) {
     item(key = "video_actions_row") {
@@ -217,6 +224,10 @@ internal fun LazyListScope.videoLibraryTabItems(
                 onRemoveClick = if (video.id.startsWith("vid_")) ({ onRemoveVideo(video) }) else null,
                 onDeleteDeviceClick = { onDeleteDeviceVideo(video) },
                 onLoadThumbnail = onLoadThumbnail,
+                isSelected = video.uri in selectedVideoUris,
+                selectionMode = selectionMode,
+                onToggleSelect = { onToggleSelectVideo(video) },
+                onLongClick = { onLongPressVideo(video) },
             )
         }
     }
@@ -248,6 +259,13 @@ internal fun LazyListScope.folderBrowserTabItems(
     mediaLabel: String = "media",
     filterQuery: String = "",
     onFilterQueryChanged: (String) -> Unit = {},
+    selectionMode: Boolean = false,
+    selectedAudioKeys: Set<String> = emptySet(),
+    selectedVideoUris: Set<String> = emptySet(),
+    onToggleSelectTrack: (AudioTrack) -> Unit = {},
+    onLongPressTrack: (AudioTrack) -> Unit = {},
+    onToggleSelectVideo: (VideoItem) -> Unit = {},
+    onLongPressVideo: (VideoItem) -> Unit = {},
 ) {
     val activeFolder = folderState.activeFolder
     val query = filterQuery.trim().lowercase()
@@ -658,6 +676,10 @@ internal fun LazyListScope.folderBrowserTabItems(
                             onRemoveClick = null,
                             onDeleteDeviceClick = { onDeleteDeviceVideo(merged) },
                             onLoadThumbnail = onLoadThumbnail,
+                            isSelected = merged.uri in selectedVideoUris,
+                            selectionMode = selectionMode,
+                            onToggleSelect = { onToggleSelectVideo(merged) },
+                            onLongClick = { onLongPressVideo(merged) },
                         )
                     }
 
@@ -677,6 +699,10 @@ internal fun LazyListScope.folderBrowserTabItems(
                             onAddToQueueClick = { onAddToQueue(track) },
                             onShareClick = { onShareTrack(track) },
                             onDeleteDeviceFileClick = { onDeleteDeviceTrack(track) },
+                            isSelected = libraryAudioSelectionKey(track) in selectedAudioKeys,
+                            selectionMode = selectionMode,
+                            onToggleSelect = { onToggleSelectTrack(track) },
+                            onLongClick = { onLongPressTrack(track) },
                         )
                     }
                 }
@@ -713,6 +739,7 @@ internal fun FolderFilterField(
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VideoLibraryCard(
     video: VideoItem,
@@ -721,6 +748,10 @@ fun VideoLibraryCard(
     onDeleteDeviceClick: (() -> Unit)?,
     onLoadThumbnail: suspend (String) -> Bitmap?,
     modifier: Modifier = Modifier,
+    isSelected: Boolean = false,
+    selectionMode: Boolean = false,
+    onToggleSelect: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val thumbnail by produceState<Bitmap?>(initialValue = null, key1 = video.uri) {
@@ -739,13 +770,30 @@ fun VideoLibraryCard(
             .fillMaxWidth()
             .testTag("video_item_${video.id}"),
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+        color = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        border = if (isSelected) {
+            BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+        } else {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+        },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onClick),
+                .combinedClickable(
+                    onClick = {
+                        if (selectionMode && onToggleSelect != null) {
+                            onToggleSelect()
+                        } else {
+                            onClick()
+                        }
+                    },
+                    onLongClick = onLongClick,
+                ),
         ) {
             Row(
                 modifier = Modifier
@@ -847,7 +895,13 @@ fun VideoLibraryCard(
                     }
                 }
 
-                if (onRemoveClick != null || onDeleteDeviceClick != null) {
+                if (selectionMode) {
+                    Checkbox(
+                        checked = isSelected,
+                        onCheckedChange = { onToggleSelect?.invoke() },
+                        modifier = Modifier.testTag("video_select_${video.id}"),
+                    )
+                } else if (onRemoveClick != null || onDeleteDeviceClick != null) {
                     Box {
                         IconButton(
                             onClick = { menuExpanded = true },
@@ -922,3 +976,8 @@ fun VideoLibraryCard(
         }
     }
 }
+
+
+/** Stable multi-select key for a library audio track. */
+internal fun libraryAudioSelectionKey(track: AudioTrack): String =
+    "${track.origin}_${track.id}_${track.localFilePath ?: track.sourceUrl}"

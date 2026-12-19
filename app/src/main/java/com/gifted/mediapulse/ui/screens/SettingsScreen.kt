@@ -1,5 +1,6 @@
 package com.gifted.mediapulse.ui.screens
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
@@ -40,6 +41,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -50,7 +54,46 @@ import com.gifted.mediapulse.data.model.AudioTrack
 import com.gifted.mediapulse.ui.components.formatBytes
 import com.gifted.mediapulse.ui.viewmodel.AppUpdateUiState
 
-private const val DEVELOPER_GITHUB_URL = "https://github.com/mauricegift"
+private data class DeveloperContact(
+    val label: String,
+    val displayText: String,
+    val url: String,
+    val testTag: String,
+)
+
+/** Developer contact links, shown first in the contact section. */
+private val DEVELOPER_CONTACTS = listOf(
+    DeveloperContact(
+        label = "GitHub",
+        displayText = "mauricegift",
+        url = "https://github.com/mauricegift",
+        testTag = "settings_contact_github",
+    ),
+    DeveloperContact(
+        label = "Telegram",
+        displayText = "mauricegift",
+        url = "https://t.me/mauricegift",
+        testTag = "settings_contact_telegram",
+    ),
+    DeveloperContact(
+        label = "WhatsApp",
+        displayText = "Updates Channel",
+        url = "https://whatsapp.com/channel/0029VbCpYtZLtOj5LDuj7Q1p",
+        testTag = "settings_contact_whatsapp",
+    ),
+    DeveloperContact(
+        label = "TikTok",
+        displayText = "Gifted Solstice",
+        url = "https://www.tiktok.com/@gifted.solstice",
+        testTag = "settings_contact_tiktok",
+    ),
+    DeveloperContact(
+        label = "YouTube",
+        displayText = "Gifted Solstice",
+        url = "https://youtube.com/@giftedsolstice?si=DnV4u4fdWBZ2Z9Ug",
+        testTag = "settings_contact_youtube",
+    ),
+)
 
 @Composable
 fun SettingsScreen(
@@ -293,7 +336,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Developer Contact Card
+            // Developer Contact Card: contact links first, in order.
             item(key = "developer_card") {
                 Surface(
                     modifier = Modifier
@@ -303,39 +346,72 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(DEVELOPER_GITHUB_URL))
-                                runCatching { context.startActivity(intent) }
-                            }
-                            .padding(18.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    Column(
+                        modifier = Modifier.padding(vertical = 10.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Code,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Code,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
                             Text(
                                 text = "Developer Contact",
                                 style = MaterialTheme.typography.titleMedium,
                             )
-                            Text(
-                                text = "GitHub: $DEVELOPER_GITHUB_URL",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
                         }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                            contentDescription = "Open GitHub profile",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
-                        )
+                        DEVELOPER_CONTACTS.forEach { contact ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val intent = Intent(
+                                            Intent.ACTION_VIEW,
+                                            Uri.parse(contact.url),
+                                        )
+                                        try {
+                                            context.startActivity(intent)
+                                        } catch (_: ActivityNotFoundException) {
+                                            // No browser/app can open this link;
+                                            // stay in Settings instead of crashing.
+                                        } catch (_: SecurityException) {
+                                            // Link blocked by the system; ignore.
+                                        }
+                                    }
+                                    .padding(horizontal = 18.dp, vertical = 10.dp)
+                                    .testTag(contact.testTag),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = contact.label,
+                                        style = MaterialTheme.typography.bodyMedium
+                                            .copy(fontWeight = FontWeight.SemiBold),
+                                    )
+                                    Text(
+                                        text = contact.displayText,
+                                        style = MaterialTheme.typography.bodySmall
+                                            .copy(textDecoration = TextDecoration.Underline),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                    contentDescription = "Open ${contact.label}",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }

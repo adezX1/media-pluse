@@ -525,6 +525,10 @@ private fun MediaPulseRoot(
                             onTogglePlayPause = viewModel::togglePlayPause,
                             onSkipNext = viewModel::skipNext,
                             onSkipPrevious = viewModel::skipPrevious,
+                            onClose = {
+                                showFullPlayer = false
+                                viewModel.closePlayer()
+                            },
                         )
                     }
 
@@ -762,6 +766,7 @@ private fun MediaPulseRoot(
                         onDeleteDownload = viewModel::deleteDownload,
                         onDeleteDeviceAudio = viewModel::deleteDeviceAudio,
                         onDeleteDeviceVideo = viewModel::deleteDeviceVideo,
+                        onDeleteLibrarySelection = viewModel::deleteLibrarySelection,
                         onExportMusic = viewModel::exportToMusic,
                         onShareTrack = shareTrackAction,
                         onPlayNext = { track ->

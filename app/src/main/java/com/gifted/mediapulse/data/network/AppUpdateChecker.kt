@@ -174,7 +174,7 @@ class AppUpdateChecker(
 
     companion object {
         const val REPO_OWNER = "mauricegift"
-        const val REPO_NAME = "mediapulse"
+        const val REPO_NAME = "media-pulse"
         const val DEFAULT_UPDATE_MANIFEST_URL =
             "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/main/update.json"
         val DEFAULT_UPDATE_MANIFEST_URLS = listOf(
