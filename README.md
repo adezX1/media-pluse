@@ -96,6 +96,18 @@ Install: download `app-release.apk`, open it on your Android phone (Android 7 or
 
 ---
 
+## Powered By
+
+MediaPulse's online features are backed by these services:
+
+- **YouTube search & audio — [mcow API](https://mcow.gifted.eu.cc)** (our own service): powers YouTube search and is the primary source for audio streaming and downloading.
+- **YouTube video & audio fallback — [yt-dl](https://github.com/mauricegift/yt-dl)** (our own open-source project, live at [yt.gifted.co.ke](https://yt.gifted.co.ke)): powers YouTube video streaming/downloading, the available-quality selection, in-player quality switching, and automatic audio fallback when the primary source fails. Building from source? You can self-host yt-dl and point the app's `YtGiftedApiClient` base URL at your own instance.
+- **TikTok downloading — [TikWM API](https://www.tikwm.com)** (third-party): powers watermark-free TikTok video, photo slideshow, and audio downloads.
+
+The offline library and player work entirely on-device and need none of these services.
+
+---
+
 ## Languages & Tech Stack
 
 | Layer | Technology |
