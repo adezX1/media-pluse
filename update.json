@@ -1,17 +1,16 @@
 {
     "apkUrl": "https://github.com/mauricegift/media-pulse/releases/latest/download/app-release.apk",
     "changelog": [
-        "Fixed the notification repeat/shuffle button: it now appears in the notification and system media controls \u2014 tap to cycle Repeat off, Repeat all, Repeat one and Shuffle",
-        "Notification player repeat/shuffle mode stays in sync with the in-app player controls",
-        "Developer contact links in Settings: GitHub, Telegram, WhatsApp Updates Channel, TikTok and YouTube",
-        "Fixed deleting downloaded and device audio/video: deletes are now verified, the library updates immediately without a manual rescan, and success is only reported for items actually deleted",
-        "Mini-player now has an X button to close it and stop playback completely",
-        "Multi-select delete: long-press library items to select several audio/video files and delete them together"
+        "Download button fixed: after downloading audio you can still download the video of the same item, and vice versa",
+        "Up to 10 downloads can progress at the same time; extra downloads queue and start automatically",
+        "The app now checks for updates silently when opened; if a new version is available, Settings shows the update with its changelog",
+        "YouTube tab now says YouTube media, and search shows Searching media catalogue",
+        "File sizes of 1024 MB and above now display in GB everywhere in the app"
     ],
     "mandatory": false,
     "releaseNotesUrl": "https://github.com/mauricegift/media-pulse/releases/latest",
-    "tagName": "v1.0.2",
-    "title": "MediaPulse v1.0.2",
-    "versionCode": 3,
-    "versionName": "1.0.2"
+    "tagName": "v1.0.3",
+    "title": "MediaPulse v1.0.3",
+    "versionCode": 4,
+    "versionName": "1.0.3"
 }
