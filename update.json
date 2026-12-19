@@ -1,0 +1,15 @@
+{
+  "versionCode": 1,
+  "versionName": "1.0.0",
+  "tagName": "v1.0.0",
+  "mandatory": false,
+  "title": "MediaPulse v1.0.0",
+  "changelog": [
+    "First signed release of MediaPulse",
+    "Stream and download audio/video with in-player quality switching",
+    "Library with Audio/Video tabs: All, Downloaded, Device, Folder",
+    "Offline playback of device and downloaded media"
+  ],
+  "apkUrl": "https://github.com/mauricegift/media-pulse/releases/latest/download/app-release.apk",
+  "releaseNotesUrl": "https://github.com/mauricegift/media-pulse/releases/latest"
+}
