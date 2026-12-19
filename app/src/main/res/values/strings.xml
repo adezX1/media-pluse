@@ -24,6 +24,10 @@
     <string name="close_player">Minimize player</string>
     <string name="toggle_shuffle">Toggle shuffle</string>
     <string name="toggle_repeat">Toggle repeat</string>
+    <string name="playback_mode_off">Repeat off</string>
+    <string name="playback_mode_repeat_all">Repeat all</string>
+    <string name="playback_mode_repeat_one">Repeat one</string>
+    <string name="playback_mode_shuffle">Shuffle</string>
     <string name="retry">Retry</string>
     <string name="empty_discover_title">Find Any Track</string>
     <string name="empty_discover_subtitle">Search across millions of audio tracks to stream live or download for offline listening.</string>
