@@ -117,10 +117,13 @@ class PulsePlaybackService : MediaSessionService() {
             PlaybackMode.REPEAT_ONE -> R.string.playback_mode_repeat_one
             PlaybackMode.SHUFFLE -> R.string.playback_mode_shuffle
         }
+        // SLOT_OVERFLOW is required: Android 13+ system media controls only
+        // place custom buttons from the overflow slot (slots 4-5); secondary
+        // slots are ignored by System UI / Samsung media panel.
         return CommandButton.Builder(icon)
             .setSessionCommand(SessionCommand(ACTION_CYCLE_PLAYBACK_MODE, Bundle.EMPTY))
             .setDisplayName(getString(labelRes))
-            .setSlots(CommandButton.SLOT_FORWARD_SECONDARY)
+            .setSlots(CommandButton.SLOT_OVERFLOW)
             .build()
     }
 
