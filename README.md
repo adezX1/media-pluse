@@ -4,7 +4,7 @@
 
 # MediaPulse
 
-**Modern Android Media Streamer, Downloader & Offline Player**
+**YouTube Audio/Video Streamer & Downloader, TikTok Downloader & Offline Media Player for Android**
 
 Built with **Kotlin**, **Jetpack Compose**, **Material 3 Expressive**, and **AndroidX Media3**
 
@@ -29,7 +29,7 @@ Install: download `app-release.apk`, open it on your Android phone (Android 7 or
 
 ## Overview
 
-**MediaPulse** (`com.gifted.mediapulse`) is an Android media application for searching, streaming, and saving audio, TikTok videos, photo slideshows, and local device audio into one unified offline-capable player. Designed with a **Material 3 Expressive** interface, layered tonal surfaces, floating alert banners, and rich media/transfer notifications, MediaPulse gives users full YouTube Music-style playback controls both online and offline.
+**MediaPulse** (`com.gifted.mediapulse`) is an all-in-one Android media app: search YouTube and stream or download **audio and video** at the quality you choose, save **TikTok** videos, photo slideshows, and extracted audio, then play everything — downloads and the audio/video files already on your device — in one unified **offline media player**. Designed with a **Material 3 Expressive** interface, layered tonal surfaces, floating alert banners, and rich media/transfer notifications, MediaPulse gives you full playback controls both online and offline.
 
 ---
 
@@ -74,7 +74,11 @@ Install: download `app-release.apk`, open it on your Android phone (Android 7 or
 
 ### Unified Home Hub (`YouTube` & `TikTok` Tabs)
 - **YouTube Tab (Default):**
-  - Search tracks by keyword or paste any YouTube URL directly (`youtube.com/watch?v=...`, `youtu.be/...`, `youtube.com/shorts/...`, `music.youtube.com`, `youtube.com/live/...`, `yt.shorts/...`).
+  - Search by keyword or paste any YouTube URL directly (`youtube.com/watch?v=...`, `youtu.be/...`, `youtube.com/shorts/...`, `music.youtube.com`, `youtube.com/live/...`, `yt.shorts/...`).
+  - Tap a result and choose **Stream audio** or **Stream video**; the download button likewise offers **Download audio** or **Download video**.
+  - Choosing video opens a quality screen listing the qualities **actually available for that video** (720p preselected when available, otherwise the best available), for both streaming and downloading.
+  - Switch streaming quality **inside the video player** without losing your playback position.
+  - Audio streaming/downloading uses a primary source with **automatic fallback**, so playback keeps working if one source fails.
   - Automatic URL regex detection and canonical resolution with **5x automatic retry & backoff**.
   - Quick discovery chips and persisted recent search history.
 - **TikTok Tab:**
@@ -86,7 +90,7 @@ Install: download `app-release.apk`, open it on your Android phone (Android 7 or
 - **Background `MediaSessionService`:** Lock-screen artwork, notification transport controls, seek bar, queue navigation, `-10s` / `+10s` skip, playback speed (`0.75x`–`2.0x`), shuffle, repeat modes, and sleep timer.
 - **Expandable Mini-Player & Now Playing Sheet:** Expand-up / contract-down controls and swipeable full-screen sheet with live `Song | Up Next` queue management.
 - **Pro Fullscreen Video Player:** Media3 video playback with **Screen Fit** modes (`Fit`, `Crop`, `Stretch`), left-half vertical swipe for **Brightness**, right-half vertical swipe for **Volume**, double-tap `±10s` seek, playback speed, screen lock, orientation toggle, and automatic **resume playback** tracking (`% played`).
-- **Unified Media Library & Folder Browser:** Filter across **All**, **Downloaded**, **Device Files**, **Videos**, and **Folders** — includes SAF device folder drill-down browsing, video thumbnails with `% played` indicators, and exact-filename audio sharing.
+- **Unified Media Library & Folder Browser:** Separate **Audio** and **Video** tabs (Audio by default), each split into **All**, **Downloaded**, **Device**, and **Folder** — covering in-app downloads, every audio/video file on the device, and selected/opened folders with SAF drill-down browsing, video thumbnails with `% played` indicators, search in every tab, play-all/shuffle for audio, and exact-filename audio sharing. Downloaded and device media play fully offline.
 - **Live Download Notifications:** Foreground/status progress notifications with real-time percentage, retry state, completion alerts, and one-tap **Cancel** action.
 - **Theme Switcher:** Defaults to **Device (System)** theme with instant switching to **Light** or **Dark** themes in Settings.
 
@@ -114,15 +118,15 @@ app/src/main/java/com/gifted/mediapulse/
 ├── MainActivity.kt                  # Edge-to-edge host, bottom NavigationBar, floating alerts
 ├── PulseWaveApp.kt                  # Application class & manual DI AppContainer
 ├── data/
-│   ├── download/                    # AudioDownloadManager, TikTokMediaDownloader, Notifications
+│   ├── download/                    # AudioDownloadManager, TikTokMediaDownloader, DownloadNotificationHelper
 │   ├── local/                       # Room DAO/DB, DataStore Preferences, DeviceAudioScanner
 │   ├── model/                       # AudioTrack, ActiveDownloadState, TikTokPost models
-│   ├── network/                     # McowAudioApiClient (with URL regex & 5x retry), TikWmApiClient
+│   ├── network/                     # McowAudioApiClient (URL regex & 5x retry), YtGiftedApiClient (YouTube audio/video + available qualities), TikWmApiClient, AppUpdateChecker
 │   └── repository/                  # AudioRepository (offline-first URI & metadata resolution)
 ├── playback/                        # PulsePlaybackService (MediaSessionService), PlaybackControllerManager
 └── ui/
-    ├── components/                  # MiniPlayerBar, NowPlayingSheet, OrionAlertBanner, TrackListItem
-    ├── screens/                     # HomeScreen, DiscoverScreen, TikTokScreen, LibraryScreen, SettingsScreen
+    ├── components/                  # MiniPlayerBar, NowPlayingSheet, ProVideoPlayerOverlay, MediaChoiceDialogs, TrackListItem
+    ├── screens/                     # HomeScreen, DiscoverScreen, TikTokScreen, LibraryScreen + LibraryMediaTabs, SettingsScreen
     ├── theme/                       # Material 3 Dark/Light ColorScheme, Shapes, Typography
     └── viewmodel/                   # MainViewModel & StateFlow UI state holders
 ```
@@ -137,8 +141,8 @@ app/src/main/java/com/gifted/mediapulse/
 
 ### 1. Clone the Repository
 ```bash
-git clone https://github.com/mauricegift/MediaPulse.git
-cd MediaPulse
+git clone https://github.com/mauricegift/media-pulse.git
+cd media-pulse
 ```
 
 ### 2. Configure Environment Template
