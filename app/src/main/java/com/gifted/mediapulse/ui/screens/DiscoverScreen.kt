@@ -152,7 +152,7 @@ fun DiscoverScreen(
                     Box(modifier = Modifier.fillMaxSize()) {
                         Image(
                             painter = painterResource(id = R.drawable.img_studio_hero_1797486239353),
-                            contentDescription = "MediaPulse YouTube Audio Studio",
+                            contentDescription = "MediaPulse YouTube Media Studio",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -191,7 +191,7 @@ fun DiscoverScreen(
                                         modifier = Modifier.size(15.dp),
                                     )
                                     Text(
-                                        text = "YOUTUBE AUDIO",
+                                        text = "YOUTUBE MEDIA",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                                     )
@@ -451,9 +451,9 @@ fun DiscoverScreen(
                             ) {
                                 CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                                 val baseMsg = if (detectedYouTubeId != null) {
-                                    "Resolving YouTube audio…"
+                                    "Resolving YouTube media…"
                                 } else {
-                                    "Searching audio catalog…"
+                                    "Searching media catalogue…"
                                 }
                                 Text(
                                     text = if (discoverState.attempt > 1) {

@@ -113,9 +113,9 @@ class McowAudioApiClient(
         AudioTrack(
             id = videoId,
             title = info.title.ifBlank { metadataMatch?.title.orEmpty() }
-                .ifBlank { "YouTube Audio ($videoId)" },
+                .ifBlank { "YouTube Media ($videoId)" },
             artist = info.artist.ifBlank { metadataMatch?.artist.orEmpty() }
-                .ifBlank { "YouTube Audio" },
+                .ifBlank { "YouTube Media" },
             durationText = metadataMatch?.durationText.orEmpty(),
             durationSeconds = metadataMatch?.durationSeconds ?: 0L,
             thumbnailUrl = info.thumbnailUrl

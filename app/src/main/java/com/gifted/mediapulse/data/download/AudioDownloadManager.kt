@@ -23,6 +23,7 @@ import com.gifted.mediapulse.data.network.McowAudioApiClient
 import com.gifted.mediapulse.data.network.NetworkErrorSanitizer
 import com.gifted.mediapulse.data.network.NetworkMonitor
 import com.gifted.mediapulse.data.network.YtGiftedApiClient
+import com.gifted.mediapulse.ui.components.formatBytes
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.File
@@ -927,12 +928,11 @@ class AudioDownloadManager(
                         ))
                     }
                     val pct = progress?.let { (it * 100).toInt() }
-                    val mbDownloaded = String.format(java.util.Locale.US, "%.1f MB", downloaded / (1024.0 * 1024.0))
+                    val sizeDownloaded = formatBytes(downloaded)
                     val statusMsg = if (pct != null && totalBytes > 0L) {
-                        val mbTotal = String.format(java.util.Locale.US, "%.1f MB", totalBytes / (1024.0 * 1024.0))
-                        "Downloading $pct% ($mbDownloaded / $mbTotal)"
+                        "Downloading $pct% ($sizeDownloaded / ${formatBytes(totalBytes)})"
                     } else {
-                        "Downloading ($mbDownloaded buffered)"
+                        "Downloading ($sizeDownloaded buffered)"
                     }
                     notificationHelper.showProgress(
                         downloadId = track.id,

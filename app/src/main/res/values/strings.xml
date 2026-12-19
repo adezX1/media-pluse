@@ -29,8 +29,8 @@
     <string name="playback_mode_repeat_one">Repeat one</string>
     <string name="playback_mode_shuffle">Shuffle</string>
     <string name="retry">Retry</string>
-    <string name="empty_discover_title">Find Any Track</string>
-    <string name="empty_discover_subtitle">Search across millions of audio tracks to stream live or download for offline listening.</string>
+    <string name="empty_discover_title">Find Any Media</string>
+    <string name="empty_discover_subtitle">Search across millions of media items to stream or download audio and video for offline use.</string>
     <string name="empty_library_title">No Downloads Yet</string>
     <string name="empty_library_subtitle">Tap the download button on any track to buffer and save audio directly for offline playback.</string>
     <string name="playback_channel_name">Media Playback</string>
