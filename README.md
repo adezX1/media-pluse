@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png" width="112" alt="MediaPulse App Icon" />
+<img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png" width="112" alt="Media Pluse App Icon" />
 
-# MediaPulse
+# Media Pluse
 
 **YouTube Audio/Video Streamer & Downloader, TikTok Downloader & Offline Media Player for Android**
 
@@ -19,7 +19,7 @@ Built with **Kotlin**, **Jetpack Compose**, **Material 3 Expressive**, and **And
 
 ## Download
 
-**[Download MediaPulse (latest APK)](https://github.com/mauricegift/media-pulse/releases/latest/download/app-release.apk)**
+**[Download Media Pluse (latest APK)](https://github.com/mauricegift/media-pulse/releases/latest/download/app-release.apk)**
 
 Or browse all versions on the [Releases page](https://github.com/mauricegift/media-pulse/releases/latest).
 
@@ -29,7 +29,7 @@ Install: download `app-release.apk`, open it on your Android phone (Android 7 or
 
 ## Overview
 
-**MediaPulse** (`com.gifted.mediapulse`) is an all-in-one Android media app: search YouTube and stream or download **audio and video** at the quality you choose, save **TikTok** videos, photo slideshows, and extracted audio, then play everything — downloads and the audio/video files already on your device — in one unified **offline media player**. Designed with a **Material 3 Expressive** interface, layered tonal surfaces, floating alert banners, and rich media/transfer notifications, MediaPulse gives you full playback controls both online and offline.
+**Media Pluse** (`com.gifted.mediapulse`) is an all-in-one Android media app: search YouTube and stream or download **audio and video** at the quality you choose, save **TikTok** videos, photo slideshows, and extracted audio, then play everything — downloads and the audio/video files already on your device — in one unified **offline media player**. Designed with a **Material 3 Expressive** interface, layered tonal surfaces, floating alert banners, and rich media/transfer notifications, Media Pluse gives you full playback controls both online and offline.
 
 ---
 
@@ -83,7 +83,7 @@ Install: download `app-release.apk`, open it on your Android phone (Android 7 or
   - Quick discovery chips and persisted recent search history.
 - **TikTok Tab:**
   - Watermark-free HD/SD **Video streaming preview** before downloading using an inline Media3 `ExoPlayer` player.
-  - **Photo Slideshow viewer** with full-screen swipeable `HorizontalPager`, single photo save, and multi-select batch saving to `Pictures/MediaPulse`.
+  - **Photo Slideshow viewer** with full-screen swipeable `HorizontalPager`, single photo save, and multi-select batch saving to `Pictures/Media Pluse`.
   - **Extracted Audio** live streaming or one-tap offline download into the Library.
 
 ### Playback, Pro Video Player & Media Library
@@ -98,7 +98,7 @@ Install: download `app-release.apk`, open it on your Android phone (Android 7 or
 
 ## Powered By
 
-MediaPulse's online features are backed by these services:
+Media Pluse's online features are backed by these services:
 
 - **YouTube search & audio — [mcow API](https://mcow.gifted.eu.cc)** (our own service): powers YouTube search and is the primary source for audio streaming and downloading.
 - **YouTube video & audio fallback — [yt-dl](https://github.com/mauricegift/yt-dl)** (our own open-source project, live at [yt.gifted.co.ke](https://yt.gifted.co.ke)): powers YouTube video streaming/downloading, the available-quality selection, in-player quality switching, and automatic audio fallback when the primary source fails. Building from source? You can self-host yt-dl and point the app's `YtGiftedApiClient` base URL at your own instance.
@@ -177,7 +177,7 @@ cp .env.example .env
 
 ## Signing, Keystore Setup & Release Deployment (APK / AAB)
 
-MediaPulse **v1.0.0** is the first signed release. Release builds are signed with the project's own keystore (`media-pulse-release.jks`, alias `mediapulse`), supplied through environment variables — the keystore and its password are never committed to this repository.
+Media Pluse **v1.0.0** is the first signed release. Release builds are signed with the project's own keystore (`media-pulse-release.jks`, alias `mediapulse`), supplied through environment variables — the keystore and its password are never committed to this repository.
 
 `app/build.gradle.kts` is pre-configured with both `debugConfig` and `release` signing configurations:
 

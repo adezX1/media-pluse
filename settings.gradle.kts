@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "MediaPulse"
+rootProject.name = "Media Pluse"
 
 include(":app")

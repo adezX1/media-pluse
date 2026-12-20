@@ -1,6 +1,6 @@
-# MediaPulse Release Signing
+# Media Pluse Release Signing
 
-MediaPulse v1.0.0 is the first signed release (versionName `1.0.0`,
+Media Pluse v1.0.0 is the first signed release (versionName `1.0.0`,
 versionCode `1`). Every future release must be signed with the same
 keystore so Android accepts it as an update of the same app.
 
